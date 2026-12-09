@@ -317,6 +317,9 @@ typedef enum
 	IMGFLAG_2D_ARRAY       = 0x1000,
 	IMGFLAG_3D             = 0x2000,
 	IMGLFAG_SHADOWCOMP     = 0x4000,
+	// [THEED-OPENJK-001] BEGIN
+	IMGFLAG_THEED_DDS      = 0x8000,	// pre-compressed or raw data from a .dds file: reached the GPU unmodified
+	// [THEED-OPENJK-001] END
 } imgFlags_t;
 
 typedef enum
@@ -1596,6 +1599,9 @@ typedef enum surfaceType_e
 	SF_VBO_MDVMESH,
 	SF_SPRITES,
 	SF_WEATHER,
+	// [THEED-OPENJK-002] BEGIN
+	SF_TWORLD,				// cooked static world (tr_tworld.cpp)
+	// [THEED-OPENJK-002] END
 
 	SF_NUM_SURFACE_TYPES,
 	SF_MAX = 0x7fffffff			// ensures that sizeof( surfaceType_t ) == sizeof( int )
@@ -2848,6 +2854,17 @@ void R_AddPolygonSurfaces( const trRefdef_t *refdef );
 
 void R_DecomposeSort( uint32_t sort, int *entityNum, shader_t **shader, int *cubemap, int *postRender );
 uint32_t R_CreateSortKey(int entityNum, int sortedShaderIndex, int cubemapIndex, int postRender);
+// [THEED-OPENJK-002] BEGIN
+// tr_tworld.cpp: cooked static world drawn next to the BSP (maps/<name>.tworld and its side files)
+void		R_LoadTWorld( const char *bspName );
+void		R_AddTWorldSurface( void );
+void		RB_SurfaceTWorld( void *surface );
+void		RB_TWorldDeferred( void );			// the blended pass, after the view's sorted draws
+qboolean	R_TWorldEntityLight( trRefEntity_t *ent );
+void		R_TWorldShutdown( void );			// worker threads and GL objects
+qboolean	R_TWorldActive( void );
+// [THEED-OPENJK-002] END
+
 void R_AddDrawSurf( surfaceType_t *surface, int entityNum, shader_t *shader,
 				   int fogIndex, int dlightMap, int postRender, int cubemap );
 bool R_IsPostRenderEntity ( const trRefEntity_t *refEntity );

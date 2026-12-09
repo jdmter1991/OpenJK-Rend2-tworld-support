@@ -4408,6 +4408,11 @@ void RE_LoadWorldMap( const char *name ) {
 	tr.worldMapLoaded = qtrue;
 	tr.world = world;
 
+	// [THEED-OPENJK-002] BEGIN
+	// optional cooked static world next to the BSP (maps/<name>.tworld)
+	R_LoadTWorld( name );
+	// [THEED-OPENJK-002] END
+
 	R_InitWeatherForMap();
 
 	// Render all cubemaps

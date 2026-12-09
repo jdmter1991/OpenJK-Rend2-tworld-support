@@ -349,7 +349,13 @@ void R_SetupEntityLighting( const trRefdef_t *refdef, trRefEntity_t *ent ) {
 	if ( !(refdef->rdflags & RDF_NOWORLDMODEL )
 		&& tr.world->lightGridData ) {
 		R_SetupEntityLightingGrid( ent, tr.world );
-	} else {
+	}
+	// [THEED-OPENJK-002] BEGIN
+	else if ( !( refdef->rdflags & RDF_NOWORLDMODEL ) && R_TWorldEntityLight( ent ) ) {
+		// a map without a light grid lit by its cooked world: sun, sky and bounce light around the model
+	}
+	// [THEED-OPENJK-002] END
+	else {
 		ent->ambientLight[0] = ent->ambientLight[1] =
 			ent->ambientLight[2] = tr.identityLight * 150;
 		ent->directedLight[0] = ent->directedLight[1] =

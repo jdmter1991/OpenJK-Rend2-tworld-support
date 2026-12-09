@@ -63,6 +63,8 @@ set(MPRend2Files
 	"${MPDir}/rd-rend2/tr_sky.cpp"
 	"${MPDir}/rd-rend2/tr_subs.cpp"
 	"${MPDir}/rd-rend2/tr_surface.cpp"
+	# [THEED-OPENJK-003] cooked static world (Naboo Theed)
+	"${MPDir}/rd-rend2/tr_tworld.cpp"
 	"${MPDir}/rd-rend2/tr_tangentspace.cpp"
 	"${MPDir}/rd-rend2/tr_vbo.cpp"
 	"${MPDir}/rd-rend2/tr_world.cpp"

@@ -2939,6 +2939,168 @@ static void R_CreateNormalMap ( const char *name, byte *pic, int width, int heig
 	}
 }
 
+// [THEED-OPENJK-001] BEGIN pre-compressed DDS textures
+/*
+===============
+R_LoadDDSImage
+
+A pre-compressed texture next to the usual image name: <name>.dds with BC1, BC3 or BC7 blocks and its own mip
+chain (DX10 header, or the classic DXT1 / DXT5 codes), or an uncompressed 16-bit data texture (DXGI R16_UNORM,
+R16G16_UNORM: baked sun shadow depth, baked light per vertex). The data goes to the GPU as it is: no decode, no
+CPU mip generation, no power-of-two rounding, no picmip. Returns NULL when there is no such file or the GPU
+cannot use it; the caller then falls back to the normal loaders.
+
+Naboo Theed ships its 2,000+ textures only as .dds, so without this nothing of the map's own look loads.
+IMGFLAG_NOLIGHTSCALE marks the image as data that never went through the upload light scale.
+===============
+*/
+static image_t *R_LoadDDSImage( const char *name, imgType_t type, int flags )
+{
+	char		ddsName[MAX_QPATH];
+	byte		*buf = NULL;
+	long		len;
+	uint32_t	hdr[37];
+	uint32_t	width, height, mips, fourcc, dataOfs, w, h, i;
+	uint64_t	need;
+	GLenum		internalFormat = 0, dataFormat = 0, dataType = 0;
+	int			blockBytes = 0, rawBytes = 0;
+	const qboolean srgb = ( flags & IMGFLAG_SRGB ) ? qtrue : qfalse;
+	image_t		*image;
+	long		hash;
+
+	if ( strlen( name ) >= MAX_QPATH )
+		return NULL;
+	COM_StripExtension( name, ddsName, sizeof( ddsName ) );
+	if ( strlen( ddsName ) + 5 > sizeof( ddsName ) )
+		return NULL;
+	Q_strcat( ddsName, sizeof( ddsName ), ".dds" );
+
+	len = ri.FS_ReadFile( ddsName, (void **)&buf );
+	if ( len <= 0 || !buf )
+		return NULL;
+
+	if ( len < 128 || memcmp( buf, "DDS ", 4 ) ) {
+		ri.Printf( PRINT_WARNING, "R_LoadDDSImage: %s is not a DDS file\n", ddsName );
+		ri.FS_FreeFile( buf );
+		return NULL;
+	}
+
+	Com_Memset( hdr, 0, sizeof( hdr ) );
+	Com_Memcpy( hdr, buf, ( len >= 148 ) ? 148 : 128 );		// 4 magic + 124 header (+ 20 DX10 header)
+	height = LittleLong( hdr[3] );
+	width = LittleLong( hdr[4] );
+	mips = LittleLong( hdr[7] );
+	fourcc = LittleLong( hdr[21] );
+	dataOfs = 128;
+
+	if ( fourcc == 0x30315844 /* DX10 */ && len >= 148 ) {
+		const uint32_t dxgi = LittleLong( hdr[32] );
+		dataOfs = 148;
+		if ( dxgi == 70 || dxgi == 71 || dxgi == 72 ) {
+			internalFormat = srgb ? GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT : GL_COMPRESSED_RGBA_S3TC_DXT1_EXT; blockBytes = 8;
+		} else if ( dxgi == 76 || dxgi == 77 || dxgi == 78 ) {
+			internalFormat = srgb ? GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT; blockBytes = 16;
+		} else if ( dxgi == 97 || dxgi == 98 || dxgi == 99 ) {
+			if ( glRefConfig.textureCompression & TCR_BPTC ) {
+				internalFormat = srgb ? GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_ARB : GL_COMPRESSED_RGBA_BPTC_UNORM_ARB; blockBytes = 16;
+			}
+		} else if ( dxgi == 56 ) {
+			internalFormat = GL_R16; dataFormat = GL_RED; dataType = GL_UNSIGNED_SHORT; rawBytes = 2;
+		} else if ( dxgi == 35 ) {
+			internalFormat = GL_RG16; dataFormat = GL_RG; dataType = GL_UNSIGNED_SHORT; rawBytes = 4;
+		}
+	} else if ( fourcc == 0x31545844 /* DXT1 */ ) {
+		internalFormat = srgb ? GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT : GL_COMPRESSED_RGBA_S3TC_DXT1_EXT; blockBytes = 8;
+	} else if ( fourcc == 0x35545844 /* DXT5 */ ) {
+		internalFormat = srgb ? GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT; blockBytes = 16;
+	}
+
+	if ( rawBytes )
+		mips = 1;
+	if ( ( !blockBytes && !rawBytes ) || width < 1 || height < 1 || (int)width > glConfig.maxTextureSize || (int)height > glConfig.maxTextureSize ) {
+		ri.Printf( PRINT_WARNING, "R_LoadDDSImage: %s: unsupported format or size\n", ddsName );
+		ri.FS_FreeFile( buf );
+		return NULL;
+	}
+
+	if ( mips < 1 )
+		mips = 1;
+	if ( mips > 16 )
+		mips = 16;
+	for ( i = 0, need = 0, w = width, h = height; i < mips; i++ ) {
+		need += rawBytes ? (uint64_t)w * h * rawBytes : (uint64_t)( ( w + 3 ) / 4 ) * ( ( h + 3 ) / 4 ) * blockBytes;
+		if ( w == 1 && h == 1 ) {
+			mips = i + 1;
+			break;
+		}
+		w = ( w > 1 ) ? ( w >> 1 ) : 1;
+		h = ( h > 1 ) ? ( h >> 1 ) : 1;
+	}
+	if ( (uint64_t)dataOfs + need > (uint64_t)len ) {
+		ri.Printf( PRINT_WARNING, "R_LoadDDSImage: %s is truncated\n", ddsName );
+		ri.FS_FreeFile( buf );
+		return NULL;
+	}
+
+	image = R_AllocImage();
+	qglGenTextures( 1, &image->texnum );
+	image->type = type;
+	image->flags = flags | IMGFLAG_NO_COMPRESSION | IMGFLAG_NOLIGHTSCALE | IMGFLAG_THEED_DDS;
+	if ( mips > 1 )
+		image->flags |= IMGFLAG_MIPMAP;
+	else
+		image->flags &= ~IMGFLAG_MIPMAP;
+	Q_strncpyz( image->imgName, name, sizeof( image->imgName ) );
+	image->width = image->uploadWidth = (int)width;
+	image->height = image->uploadHeight = (int)height;
+	image->internalFormat = internalFormat;
+	image->TMU = 0;
+
+	GL_SelectTexture( 0 );
+	GL_Bind( image );
+	qglPixelStorei( GL_UNPACK_ALIGNMENT, 1 );
+	{
+		const byte *p = buf + dataOfs;
+		for ( i = 0, w = width, h = height; i < mips; i++ ) {
+			if ( rawBytes ) {
+				qglTexImage2D( GL_TEXTURE_2D, i, internalFormat, w, h, 0, dataFormat, dataType, p );
+				p += (size_t)w * h * rawBytes;
+			} else {
+				const GLsizei sz = (GLsizei)( ( ( w + 3 ) / 4 ) * ( ( h + 3 ) / 4 ) * blockBytes );
+				qglCompressedTexImage2D( GL_TEXTURE_2D, i, internalFormat, w, h, 0, sz, p );
+				p += sz;
+			}
+			w = ( w > 1 ) ? ( w >> 1 ) : 1;
+			h = ( h > 1 ) ? ( h >> 1 ) : 1;
+		}
+	}
+	qglPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+	qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, mips - 1 );
+	{
+		const GLint wrap = ( flags & IMGFLAG_CLAMPTOEDGE ) ? GL_CLAMP_TO_EDGE : GL_REPEAT;
+		qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap );
+		qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap );
+	}
+	if ( mips > 1 ) {
+		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gl_filter_min );
+		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl_filter_max );
+		if ( r_ext_texture_filter_anisotropic->value > 1.0f && glConfig.maxTextureFilterAnisotropy > 0 )
+			qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, r_ext_texture_filter_anisotropic->value );
+	} else {
+		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+	}
+	GL_CheckErrors();
+
+	hash = generateHashValue( name );
+	image->next = hashTable[hash];
+	hashTable[hash] = image;
+
+	ri.FS_FreeFile( buf );
+	return image;
+}
+// [THEED-OPENJK-001] END
+
 /*
 ===============
 R_FindImageFile
@@ -2961,6 +3123,14 @@ image_t	*R_FindImageFile( const char *name, imgType_t type, int flags )
 
 	if ((image = R_GetLoadedImage(name, flags)) != NULL)
 		return image;
+
+	// [THEED-OPENJK-001] BEGIN a pre-compressed .dds next to the image takes precedence over the normal loaders
+	if ( !( flags & ( IMGFLAG_HDR | IMGFLAG_HDR_LIGHTMAP | IMGFLAG_CUBEMAP ) ) && type != IMGTYPE_NORMALHEIGHT ) {
+		image = R_LoadDDSImage( name, type, flags );
+		if ( image )
+			return image;
+	}
+	// [THEED-OPENJK-001] END
 
 	//
 	// load the pic from disk
