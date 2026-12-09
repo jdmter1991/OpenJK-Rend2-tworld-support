@@ -15,7 +15,7 @@ merging this branch. Every change is marked in the source with `// [THEED-OPENJK
 | Upstream | https://github.com/JACoders/OpenJK, branch `master` |
 | Base commit | `e0d2d8ed1901bd274dfff43bfd8ec293e069714b` (2026-12-01, "fixed vehicle scaling bug (#1350)") |
 | Fork branch | `theed-rend2-openjk` |
-| Fork commits | `398f28cd`, `f05f10ff`, `2d11e729`, `2961914f`, `913d6e4c`, `fab794b5`, `137366c5` |
+| Fork commits | `398f28cd`, `f05f10ff`, `2d11e729`, `2961914f`, `913d6e4c`, `fab794b5`, `137366c5`, `6291e400`, `df89c2ee`, `daab16e1` |
 | Renderer | `codemp/rd-rend2` (OpenGL 3.2 core) |
 | Source of the port | NicJK `codemp/rd-vulkan/tr_tworld.cpp` and `shaders/glsl/tworld/tworld.{vert,frag}` (NicJK_Unlimited, engine commit `c57fef57b`) |
 | Map | Naboo Theed beta 11.1 (`zz_naboo_theed_beta_11_1_map.pk3`, `zz_naboo_theed_beta_11_2_textures.pk3`) |
@@ -42,8 +42,8 @@ The port adds both, as a separate pass that does not go through Rend2's BSP surf
    (worker threads), upload it once.
 4. One instanced draw per group (about 2,000–2,400 per view on Theed), all meshes in one vertex buffer and one index
    buffer (base vertex per mesh).
-5. Solid materials: depth-only prepass, then shading with depth test "equal". Alpha-tested and blended materials
-   draw normally. Blended materials (water, glass, glow) are drawn after Rend2's own sorted draws.
+5. Opaque materials (solid and alpha-tested): depth-only prepass (solid ones as a few indirect multi-draws), then
+   shading with depth test "equal" and no `discard`. Blended materials draw normally. Blended materials (water, glass, glow) are drawn after Rend2's own sorted draws.
 
 ---
 
@@ -132,8 +132,10 @@ statistics (`r_tworldStats`) and the frame-time recorder (`r_tworldBench`).
 - **Three programs** from one source: solid (alpha test compiled out, so the fragment shader has no `discard` and the
   GPU keeps its early depth test), alpha-tested, and flat (constant colour, for the depth prepass and for profiling with
   `r_tworldDebugFlat 1`). NicJK gets the same effect from Vulkan specialization constants.
-- **Depth prepass** (`r_tworldDepthPrepass`, default 1): solid materials first write depth only with the flat program,
-  then are shaded with depth test "equal" and no depth write. The vertex shader declares `invariant gl_Position`, so
+- **Depth prepass** (`r_tworldDepthPrepass`, default 1): opaque materials first write depth only — solid ones with the
+  flat program, as `glMultiDrawElementsIndirect` calls grouped by culling and polygon offset (`r_tworldIndirectPrepass`,
+  default 1, needs `GL_ARB_multi_draw_indirect`), alpha-tested ones (foliage) with a fourth program that only applies
+  the alpha test — then all are shaded with depth test "equal", no depth write and no `discard`. The vertex shader declares `invariant gl_Position`, so
   both programs produce identical depth.
 - Surface entry: the opaque pass draws in `RB_SurfaceTWorld`; depth-only views (`backEnd.depthFill`, shadow views) leave
   the cooked world out (its sun shadows are baked).
@@ -226,20 +228,38 @@ Loads the map without errors and draws only the six sky faces: there is no city 
 GPU time of the main view (s1, `r_speeds 100`): 19.4 ms with the full shader, 2.4 ms with the flat program — the
 fragment shader was seven eighths of the pass; with the depth prepass, 10.7 ms.
 
-### Final: 31 vanilla bots (dedicated server + spectating client)
+### Final: 31 vanilla bots (dedicated server + spectating client), ten views
 
-Bots: the first 31 entries of JA's `botfiles/bots.txt`, skill 5.
+Bots: the first 31 entries of JA's `botfiles/bots.txt`, skill 5. Views as above plus the splash view
+(`1443.4 -6069.6 2109 97`) and NicJK's bot-benchmark views hall `356 9751 360 -90`, avenue `362 6500 380 -90`, market
+`-1800 1380 80 24`, court `2620 3640 200 150`, overview `669 3583 1400 42`. Menus closed (the team-select menu covers
+most of the screen and lowers the cost of the city; earlier runs with it open read higher). "City culled": the same
+build with `r_tworldCullSize 1000`, so the cooked world is loaded and its pass runs but draws nothing — Rend2's own
+cost with 31 bots.
 
-| View | OpenJK Rend2 (this fork) | NicJK Vulkan (same bots, views) |
-|---|---|---|
-| s0 | 77.7 / 54.1 | 115.3 / 76.9 |
-| s1 | 62.9 / 51.3 | 87.4 / 76.9 |
-| s2 | 63.8 / 49.4 | 100.1 / 88.9 |
-| s3 | 67.8 / 50.6 | 97.0 / 85.1 |
-| following a bot | 91.0 / 58.8 | 236.5 / 137.9 |
+| View | OpenJK Rend2 (fork `daab16e1`) | City culled | NicJK Vulkan |
+|---|---|---|---|
+| splash | 62.2 / 46.0 | 87.7 / 62.5 | 74.6 / 56.3 |
+| s0 | 100.4 / 63.5 | 128.6 / 78.4 | 99.9 / 64.5 |
+| s1 | 75.0 / 56.3 | 98.8 / 65.6 | 73.7 / 58.8 |
+| s2 | 72.6 / 38.1 | 91.4 / 38.1 | 85.0 / 65.6 |
+| s3 | 64.1 / 42.1 | 72.7 / 40.4 | 80.6 / 59.7 |
+| hall | 47.5 / 38.1 | 60.5 / 27.4 | 75.2 / 58.8 |
+| avenue | 54.8 / 39.2 | 65.5 / 31.2 | 68.1 / 54.8 |
+| market | 80.1 / 60.6 | 67.6 / 43.5 | 83.1 / 66.7 |
+| court | 87.1 / 60.6 | 92.4 / 48.8 | 80.3 / 60.6 |
+| overview | 113.4 / 87.0 | 97.5 / 33.3 | 126.4 / 88.9 |
+| following a bot | 105.2 / 69.0 | 130.5 / 58.0 | 281.4 / 93.0 |
 
-Every view reaches the target of at least 60 fps on average with 1 % lows of at least 45. The port is still about
-1.3–1.5x slower than NicJK's Vulkan renderer in the city views and 2.6x when following a bot.
+The bots fight in different places in every run, so one view can differ by about 10 % between runs (market and
+overview read higher with the city than without it). Seven of the ten views reach 60 fps on average; s0, s1 and court
+match or beat NicJK. Hall, avenue and s3 stay below it, and there Rend2 alone (city culled) is already near or below
+NicJK's figure with the city: the remaining gap on those views is Rend2's own CPU cost of 31 player models, not the
+cooked world.
+
+Steps that brought the city views here, in order (GPU time of the main pass, view avenue): full shader 18 ms →
+alpha-tested materials (foliage) in the depth prepass 15 ms; court 24 → 11 ms. The indirect prepass saves about 0.7 ms
+of CPU per frame (hall: draw submission 4.8 → 4.1 ms).
 
 ### Regression check
 
