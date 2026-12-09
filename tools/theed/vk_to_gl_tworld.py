@@ -5,7 +5,7 @@
 # The shader bodies are kept as they are; only the interface changes:
 #   - Vulkan descriptor sets / bindings -> plain uniforms (tr_tworld.cpp sets the sampler units and block bindings)
 #   - push constant block              -> uniform mat4 mvp
-#   - specialization constants         -> uniforms
+#   - specialization constants         -> uniforms in the alpha-tested program (TW_ALPHA_TEST), constants (0) otherwise
 #   - varyings lose their locations (GLSL 1.50 matches them by name); vertex inputs and the colour output keep theirs
 #     (GL_ARB_explicit_attrib_location)
 #   - gl_VertexIndex                   -> the mesh-local vertex number (gl_VertexID minus the mesh's first vertex,
@@ -52,7 +52,10 @@ def convert(src: str, stage: str) -> str:
         # specialization constants
         m = re.match(r'\s*layout\s*\(\s*constant_id\s*=\s*\d+\s*\)\s*const\s+(\w+)\s+(\w+)\s*=.*;', ln)
         if m:
-            out.append('uniform %s %s;' % (m.group(1), m.group(2)))
+            # a uniform only in the alpha-tested program (TW_ALPHA_TEST); a constant elsewhere, so the compiler drops the
+            # discard and the GPU keeps its early depth test for solid materials (Vulkan gets that from the constant)
+            zero = '0' if m.group(1) == 'int' else '0.0'
+            out.append('#ifdef TW_ALPHA_TEST\nuniform %s %s;\n#else\nconst %s %s = %s;\n#endif' % (m.group(1), m.group(2), m.group(1), m.group(2), zero))
             i += 1
             continue
         # samplers and uniform blocks

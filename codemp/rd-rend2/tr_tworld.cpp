@@ -448,10 +448,15 @@ valid by restoring what it tracks (program, array buffer, uniform buffer, vertex
 
 typedef void ( APIENTRYP twDrawBaseInstance_t )( GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex, GLuint baseinstance );
 
+struct twProg_s {
+	GLuint		program, vs, fs;
+	GLint		locMvp, locAlphaFunc, locAlphaValue;
+};
+
 static struct {
 	qboolean		tried;			// the program was built (or failed) for this GL context
-	GLuint			program, vs, fs;
-	GLint			locMvp, locAlphaFunc, locAlphaValue;
+	struct twProg_s	prog[2];		// 0: solid (no alpha test: no discard, early depth test), 1: alpha-tested materials
+	GLuint			program;		// prog[0].program: non-zero once the shaders are ready
 	GLuint			vao, vbo, ibo;	// all meshes in one vertex and one index buffer
 	GLuint			instBuf, ubo;
 	size_t			instCap, uboCap;
@@ -473,10 +478,10 @@ static void TW_BindOwnVao( void )
 	qglBindVertexArray( s_twGL.vao );
 }
 
-static GLuint TW_CompileShader( GLenum type, const char *src, int firstLine, const char *what )
+static GLuint TW_CompileShader( GLenum type, const char *src, int firstLine, const char *what, const char *defines )
 {
 	char		line[32];
-	const GLchar *srcs[3];
+	const GLchar *srcs[4];
 	GLint		ok = 0;
 	GLuint		sh = qglCreateShader( type );
 
@@ -484,9 +489,10 @@ static GLuint TW_CompileShader( GLenum type, const char *src, int firstLine, con
 	srcs[0] = "#version 150 core\n"
 			  "#extension GL_ARB_explicit_attrib_location : require\n"
 			  "#extension GL_ARB_texture_gather : require\n";
-	srcs[1] = line;
-	srcs[2] = src;
-	qglShaderSource( sh, 3, srcs, NULL );
+	srcs[1] = defines;
+	srcs[2] = line;
+	srcs[3] = src;
+	qglShaderSource( sh, 4, srcs, NULL );
 	qglCompileShader( sh );
 	qglGetShaderiv( sh, GL_COMPILE_STATUS, &ok );
 	if ( !ok ) {
@@ -500,14 +506,67 @@ static GLuint TW_CompileShader( GLenum type, const char *src, int firstLine, con
 	return sh;
 }
 
-// builds the program once per GL context; qfalse when this driver cannot run it
-static qboolean TW_BuildProgram( void )
+static void TW_FreeProgram( struct twProg_s *pr )
+{
+	if ( pr->program ) qglDeleteProgram( pr->program );
+	if ( pr->vs ) qglDeleteShader( pr->vs );
+	if ( pr->fs ) qglDeleteShader( pr->fs );
+	Com_Memset( pr, 0, sizeof( *pr ) );
+}
+
+static qboolean TW_BuildOne( struct twProg_s *pr, const char *vsrc, int vline, const char *fsrc, int fline, const char *defines )
 {
 	static const char *samplers[7] = { "texture0", "texture1", "texture2", "texture3", "texture4", "texture5", "texture6" };
+	GLint ok = 0;
+	int i;
+
+	pr->vs = TW_CompileShader( GL_VERTEX_SHADER, vsrc, vline, "vertex", defines );
+	pr->fs = pr->vs ? TW_CompileShader( GL_FRAGMENT_SHADER, fsrc, fline, "fragment", defines ) : 0;
+	if ( !pr->fs ) {
+		TW_FreeProgram( pr );
+		return qfalse;
+	}
+	pr->program = qglCreateProgram();
+	qglAttachShader( pr->program, pr->vs );
+	qglAttachShader( pr->program, pr->fs );
+	qglLinkProgram( pr->program );
+	qglGetProgramiv( pr->program, GL_LINK_STATUS, &ok );
+	if ( !ok ) {
+		static char log[8192];
+		log[0] = 0;
+		qglGetProgramInfoLog( pr->program, sizeof( log ), NULL, log );
+		ri.Printf( PRINT_WARNING, "R_LoadTWorld: the cooked-world program does not link:\n%s\n", log );
+		TW_FreeProgram( pr );
+		return qfalse;
+	}
+	qglUseProgram( pr->program );
+	for ( i = 0; i < 7; i++ ) {
+		const GLint loc = qglGetUniformLocation( pr->program, samplers[i] );
+		if ( loc >= 0 )
+			qglUniform1i( loc, (GLint)i );		// texture N on unit N
+	}
+	{
+		const GLuint bT = qglGetUniformBlockIndex( pr->program, "TWorld" );
+		const GLuint bE = qglGetUniformBlockIndex( pr->program, "Entity" );
+		const GLuint bL = qglGetUniformBlockIndex( pr->program, "Layered" );
+		if ( bT != GL_INVALID_INDEX ) qglUniformBlockBinding( pr->program, bT, TW_UBO_TWORLD );
+		if ( bE != GL_INVALID_INDEX ) qglUniformBlockBinding( pr->program, bE, TW_UBO_ENTITY );
+		if ( bL != GL_INVALID_INDEX ) qglUniformBlockBinding( pr->program, bL, TW_UBO_LAYERED );
+	}
+	pr->locMvp = qglGetUniformLocation( pr->program, "mvp" );
+	pr->locAlphaFunc = qglGetUniformLocation( pr->program, "alpha_test_func" );
+	pr->locAlphaValue = qglGetUniformLocation( pr->program, "alpha_test_value" );
+	qglUseProgram( 0 );
+	glState.currentProgram = NULL;
+	return qtrue;
+}
+
+// builds the programs once per GL context; qfalse when this driver cannot run them
+static qboolean TW_BuildProgram( void )
+{
 	const GPUProgramDesc *desc = &fallback_tworldProgram;
 	const char *vsrc = NULL, *fsrc = NULL;
 	int vline = 1, fline = 1;
-	GLint ok = 0;
 	size_t i;
 
 	if ( s_twGL.tried )
@@ -525,53 +584,22 @@ static qboolean TW_BuildProgram( void )
 	}
 	if ( !vsrc || !fsrc )
 		return qfalse;
-	s_twGL.vs = TW_CompileShader( GL_VERTEX_SHADER, vsrc, vline, "vertex" );
-	s_twGL.fs = s_twGL.vs ? TW_CompileShader( GL_FRAGMENT_SHADER, fsrc, fline, "fragment" ) : 0;
-	if ( !s_twGL.fs ) {
-		if ( s_twGL.vs ) qglDeleteShader( s_twGL.vs );
-		s_twGL.vs = 0;
+	// two variants, as NicJK's Vulkan pipelines get from a specialization constant: without the alpha test the
+	// fragment shader has no discard, and the GPU rejects hidden pixels before running it
+	if ( !TW_BuildOne( &s_twGL.prog[0], vsrc, vline, fsrc, fline, "" )
+		|| !TW_BuildOne( &s_twGL.prog[1], vsrc, vline, fsrc, fline, "#define TW_ALPHA_TEST\n" ) ) {
+		TW_FreeProgram( &s_twGL.prog[0] );
+		TW_FreeProgram( &s_twGL.prog[1] );
 		return qfalse;
 	}
-	s_twGL.program = qglCreateProgram();
-	qglAttachShader( s_twGL.program, s_twGL.vs );
-	qglAttachShader( s_twGL.program, s_twGL.fs );
-	qglLinkProgram( s_twGL.program );
-	qglGetProgramiv( s_twGL.program, GL_LINK_STATUS, &ok );
-	if ( !ok ) {
-		static char log[8192];
-		log[0] = 0;
-		qglGetProgramInfoLog( s_twGL.program, sizeof( log ), NULL, log );
-		ri.Printf( PRINT_WARNING, "R_LoadTWorld: the cooked-world program does not link:\n%s\n", log );
-		qglDeleteProgram( s_twGL.program ); qglDeleteShader( s_twGL.vs ); qglDeleteShader( s_twGL.fs );
-		s_twGL.program = s_twGL.vs = s_twGL.fs = 0;
-		return qfalse;
-	}
-	qglUseProgram( s_twGL.program );
-	for ( i = 0; i < 7; i++ ) {
-		const GLint loc = qglGetUniformLocation( s_twGL.program, samplers[i] );
-		if ( loc >= 0 )
-			qglUniform1i( loc, (GLint)i );		// texture N on unit N
-	}
-	{
-		const GLuint bT = qglGetUniformBlockIndex( s_twGL.program, "TWorld" );
-		const GLuint bE = qglGetUniformBlockIndex( s_twGL.program, "Entity" );
-		const GLuint bL = qglGetUniformBlockIndex( s_twGL.program, "Layered" );
-		if ( bT != GL_INVALID_INDEX ) qglUniformBlockBinding( s_twGL.program, bT, TW_UBO_TWORLD );
-		if ( bE != GL_INVALID_INDEX ) qglUniformBlockBinding( s_twGL.program, bE, TW_UBO_ENTITY );
-		if ( bL != GL_INVALID_INDEX ) qglUniformBlockBinding( s_twGL.program, bL, TW_UBO_LAYERED );
-	}
-	s_twGL.locMvp = qglGetUniformLocation( s_twGL.program, "mvp" );
-	s_twGL.locAlphaFunc = qglGetUniformLocation( s_twGL.program, "alpha_test_func" );
-	s_twGL.locAlphaValue = qglGetUniformLocation( s_twGL.program, "alpha_test_value" );
-	qglUseProgram( 0 );
-	glState.currentProgram = NULL;
+	s_twGL.program = s_twGL.prog[0].program;
 
 	qglGetIntegerv( GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &s_twGL.uboAlign );
 	if ( s_twGL.uboAlign < 16 )
 		s_twGL.uboAlign = 256;
 	if ( Q_stristr( glConfigExt.originalExtensionString, "GL_ARB_base_instance" ) )
 		s_twGL.drawBaseInstance = (twDrawBaseInstance_t)ri.GL_GetProcAddress( "glDrawElementsInstancedBaseVertexBaseInstance" );
-	ri.Printf( PRINT_ALL, "R_LoadTWorld: cooked-world program ready (%s)\n", s_twGL.drawBaseInstance ? "base instance" : "instance attributes per draw" );
+	ri.Printf( PRINT_ALL, "R_LoadTWorld: cooked-world programs ready (%s)\n", s_twGL.drawBaseInstance ? "base instance" : "instance attributes per draw" );
 	return qtrue;
 }
 
@@ -590,11 +618,8 @@ static void TW_FreeGL( void )
 	if ( s_twGL.ibo ) qglDeleteBuffers( 1, &s_twGL.ibo );
 	if ( s_twGL.instBuf ) qglDeleteBuffers( 1, &s_twGL.instBuf );
 	if ( s_twGL.ubo ) qglDeleteBuffers( 1, &s_twGL.ubo );
-	if ( s_twGL.program ) {
-		qglDeleteProgram( s_twGL.program );
-		qglDeleteShader( s_twGL.vs );
-		qglDeleteShader( s_twGL.fs );
-	}
+	TW_FreeProgram( &s_twGL.prog[0] );
+	TW_FreeProgram( &s_twGL.prog[1] );
 	if ( s_twGL.instScratch )
 		Z_Free( s_twGL.instScratch );
 	Com_Memset( &s_twGL, 0, sizeof( s_twGL ) );
@@ -2675,9 +2700,11 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 		float mvp[16];
 		const size_t instBytes = (size_t)total * sizeof( twInstData_t );
 		Matrix16Multiply( backEnd.viewParms.projectionMatrix, backEnd.viewParms.world.modelViewMatrix, mvp );
-		qglUseProgram( s_twGL.program );
+		qglUseProgram( s_twGL.prog[1].program );
+		qglUniformMatrix4fv( s_twGL.prog[1].locMvp, 1, GL_FALSE, mvp );
+		qglUseProgram( s_twGL.prog[0].program );
+		qglUniformMatrix4fv( s_twGL.prog[0].locMvp, 1, GL_FALSE, mvp );
 		glState.currentProgram = NULL;
-		qglUniformMatrix4fv( s_twGL.locMvp, 1, GL_FALSE, mvp );
 		TW_BindOwnVao();
 		qglBindBuffer( GL_ARRAY_BUFFER, s_twGL.instBuf );
 		if ( instBytes > s_twGL.instCap )
@@ -2741,8 +2768,14 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 				case ALPHA_TEST_GE192:	func = 3; value = 0.75f; break;
 				default: break;
 				}
-				qglUniform1i( s_twGL.locAlphaFunc, func );
-				qglUniform1f( s_twGL.locAlphaValue, value );
+				// solid materials use the program without the test; alpha-tested ones the other, with its function
+				if ( func ) {
+					qglUseProgram( s_twGL.prog[1].program );
+					qglUniform1i( s_twGL.prog[1].locAlphaFunc, func );
+					qglUniform1f( s_twGL.prog[1].locAlphaValue, value );
+				} else {
+					qglUseProgram( s_twGL.prog[0].program );
+				}
 			}
 		}
 

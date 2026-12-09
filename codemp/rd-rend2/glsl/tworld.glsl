@@ -631,8 +631,16 @@ vec3 srgb_encode( vec3 c ) {
 	return mix( c * 12.92, 1.055 * pow( max( c, vec3( 1e-8 ) ), vec3( 1.0 / 2.4 ) ) - 0.055, step( vec3( 0.0031308 ), c ) );
 }
 
+#ifdef TW_ALPHA_TEST
 uniform int alpha_test_func;
+#else
+const int alpha_test_func = 0;
+#endif
+#ifdef TW_ALPHA_TEST
 uniform float alpha_test_value;
+#else
+const float alpha_test_value = 0.0;
+#endif
 
 void main() {
 	vec4 base = texture( texture0, frag_tex_coord );
