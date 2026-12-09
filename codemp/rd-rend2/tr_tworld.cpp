@@ -461,7 +461,17 @@ static struct {
 	byte			*meshScratch;	// load time: one mesh's vertices
 	size_t			instScratchCap;
 	qboolean		blendPending;	// the blended pass waits for the end of the view's sorted draws
+	GLint			prevVao;		// the vertex array to return to (read from GL: tr.globalVao is cleared when the
+									// renderer restarts for a map while its vertex array stays bound)
 } s_twGL;
+
+// binds our vertex array and remembers the one that was bound
+static void TW_BindOwnVao( void )
+{
+	s_twGL.prevVao = 0;
+	qglGetIntegerv( GL_VERTEX_ARRAY_BINDING, &s_twGL.prevVao );
+	qglBindVertexArray( s_twGL.vao );
+}
 
 static GLuint TW_CompileShader( GLenum type, const char *src, int firstLine, const char *what )
 {
@@ -1163,8 +1173,8 @@ void R_LoadTWorld( const char *bspName )
 	COM_StripExtension( bspName, name, sizeof( name ) );
 	Q_strcat( name, sizeof( name ), ".tworld" );
 
-	if ( ri.FS_ReadFile( name, NULL ) <= 0 )
-		return;		// most maps have none
+	if ( !r_tworld->integer || ri.FS_ReadFile( name, NULL ) <= 0 )
+		return;		// most maps have none; r_tworld 0 does not load it
 	if ( !TW_BuildProgram() ) {
 		// say so instead of showing an empty map
 		ri.Printf( PRINT_WARNING, "WARNING: %s is not drawn: this GL driver cannot run the cooked-world shaders\n", name );
@@ -1508,7 +1518,7 @@ void R_LoadTWorld( const char *bspName )
 				maxVerts = fmesh[i].numVerts;
 		s_twGL.meshScratch = (byte *)Z_Malloc( (int)( (size_t)maxVerts * TW_VERTEX_BYTES ), TAG_TEMP_WORKSPACE, qtrue );
 		qglGenVertexArrays( 1, &s_twGL.vao );
-		qglBindVertexArray( s_twGL.vao );
+		TW_BindOwnVao();
 		qglGenBuffers( 1, &s_twGL.vbo );
 		qglBindBuffer( GL_ARRAY_BUFFER, s_twGL.vbo );
 		qglBufferData( GL_ARRAY_BUFFER, (GLsizeiptr)h->numVerts * TW_VERTEX_BYTES, NULL, GL_STATIC_DRAW );
@@ -1641,7 +1651,7 @@ void R_LoadTWorld( const char *bspName )
 		s_twGL.uboCap = 64u << 10;
 		qglBufferData( GL_UNIFORM_BUFFER, (GLsizeiptr)s_twGL.uboCap, NULL, GL_STREAM_DRAW );
 		// back to Rend2's state
-		qglBindVertexArray( tr.globalVao );
+		qglBindVertexArray( (GLuint)s_twGL.prevVao );
 		qglBindBuffer( GL_ARRAY_BUFFER, 0 );
 		glState.currentVBO = NULL;
 		qglBindBuffer( GL_UNIFORM_BUFFER, glState.currentGlobalUBO );
@@ -1745,6 +1755,19 @@ void R_LoadTWorld( const char *bspName )
 	R_LoadTWorldPBR( tw, bspName );
 	R_LoadTWorldLayers( tw, bspName );
 	s_tworld = tw;
+	{
+		// [Rend2] load diagnostics: GL errors left behind and the free video memory (NVIDIA only)
+		GLenum err;
+		GLint freeKB = -1;
+		int nErr = 0;
+		while ( ( err = qglGetError() ) != GL_NO_ERROR && nErr < 16 ) {
+			ri.Printf( PRINT_WARNING, "R_LoadTWorld: GL error 0x%x after loading\n", err );
+			nErr++;
+		}
+		if ( Q_stristr( glConfigExt.originalExtensionString, "GL_NVX_gpu_memory_info" ) )
+			qglGetIntegerv( 0x9049 /* GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX */, &freeKB );
+		ri.Printf( PRINT_ALL, "R_LoadTWorld: loaded; %d GL errors, %d MB video memory free\n", nErr, freeKB / 1024 );
+	}
 }
 
 // the baked sky and bounce light at a point (source units), from the nearest height slot of its grid cell
@@ -2655,7 +2678,7 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 		qglUseProgram( s_twGL.program );
 		glState.currentProgram = NULL;
 		qglUniformMatrix4fv( s_twGL.locMvp, 1, GL_FALSE, mvp );
-		qglBindVertexArray( s_twGL.vao );
+		TW_BindOwnVao();
 		qglBindBuffer( GL_ARRAY_BUFFER, s_twGL.instBuf );
 		if ( instBytes > s_twGL.instCap )
 			s_twGL.instCap = instBytes + instBytes / 2;
@@ -2770,7 +2793,7 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 	// [Rend2] back to the state Rend2's caches describe
 	if ( !s_twGL.drawBaseInstance )
 		TW_PointInstanceAttribs( 0 );
-	qglBindVertexArray( tr.globalVao );
+	qglBindVertexArray( (GLuint)s_twGL.prevVao );
 	qglBindBuffer( GL_ARRAY_BUFFER, 0 );
 	glState.currentVBO = NULL;
 	qglBindBuffer( GL_UNIFORM_BUFFER, glState.currentGlobalUBO );
