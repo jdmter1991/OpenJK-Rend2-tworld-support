@@ -15,7 +15,7 @@ merging this branch. Every change is marked in the source with `// [THEED-OPENJK
 | Upstream | https://github.com/JACoders/OpenJK, branch `master` |
 | Base commit | `e0d2d8ed1901bd274dfff43bfd8ec293e069714b` (2026-12-01, "fixed vehicle scaling bug (#1350)") |
 | Fork branch | `theed-rend2-openjk` |
-| Fork commits | `398f28cd`, `f05f10ff`, `2d11e729`, `2961914f`, `913d6e4c`, `fab794b5` |
+| Fork commits | `398f28cd`, `f05f10ff`, `2d11e729`, `2961914f`, `913d6e4c`, `fab794b5`, `137366c5` |
 | Renderer | `codemp/rd-rend2` (OpenGL 3.2 core) |
 | Source of the port | NicJK `codemp/rd-vulkan/tr_tworld.cpp` and `shaders/glsl/tworld/tworld.{vert,frag}` (NicJK_Unlimited, engine commit `c57fef57b`) |
 | Map | Naboo Theed beta 11.1 (`zz_naboo_theed_beta_11_1_map.pk3`, `zz_naboo_theed_beta_11_2_textures.pk3`) |
@@ -140,7 +140,8 @@ statistics (`r_tworldStats`) and the frame-time recorder (`r_tworldBench`).
 - `r_tworld 0` now skips loading the file entirely (it was only a draw switch).
 - A load diagnostic prints GL errors left behind and the free video memory (`GL_NVX_gpu_memory_info`).
 
-**Cvars.** All NicJK `r_tworld*` cvars keep their names and defaults. New: `r_tworldDepthPrepass` (1),
+**Cvars.** All NicJK `r_tworld*` cvars keep their names and defaults. New: `r_tworldDeferOpaque` (0: the opaque
+pass is drawn at its own surface; 1: after the view's sorted draws, needed by Movie Duels' Rend2), `r_tworldDepthPrepass` (1),
 `r_tworldDebugFlat` (0, temp), `r_ddsMaxAnisotropy` (2, latched). `r_tworldInstancing` is accepted but has no effect
 (the instanced path is the only one).
 
@@ -164,6 +165,7 @@ shader bodies are unchanged. The converter:
 | `textureGather( s, p, 0 )` | `textureGather( s, p )` |
 | names reserved in GLSL 1.50 (`packed`, …) | `tw_` prefix |
 | — | `invariant gl_Position;`, `TW_FLAT` early return |
+| — | original `main` wrapped as `tw_main`; `out_Glow` (location 1) written black, for Rend2's glow buffer (`r_dynamicGlow 1`) |
 
 Rend2's build turns every `glsl/*.glsl` into `fallback_<name>Program` (`compact_glsl`); `tr_tworld.cpp` compiles the
 program itself with its own `#version 150 core` header. Re-run the converter after a NicJK shader change:
