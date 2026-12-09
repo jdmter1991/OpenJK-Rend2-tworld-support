@@ -150,7 +150,13 @@ void GL_TextureMode( const char *string ) {
 			{
 				if ( glConfig.maxTextureFilterAnisotropy > 1.0f )
 				{
-					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, r_ext_texture_filter_anisotropic->value);
+					float aniso = r_ext_texture_filter_anisotropic->value;
+					// [THEED-OPENJK-001] BEGIN .dds textures keep their cap (R_LoadDDSImage)
+					const cvar_t *ddsMax = ri.Cvar_Get( "r_ddsMaxAnisotropy", "2", CVAR_ARCHIVE | CVAR_LATCH, "Highest anisotropic filtering for pre-compressed .dds textures (cooked worlds), at most r_ext_texture_filter_anisotropic" );
+					if ( ( glt->flags & IMGFLAG_THEED_DDS ) && ddsMax->value >= 1.0f && aniso > ddsMax->value )
+						aniso = ddsMax->value;
+					// [THEED-OPENJK-001] END
+					qglTexParameterf (GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso);
 				}
 				else
 				{
@@ -3085,8 +3091,17 @@ static image_t *R_LoadDDSImage( const char *name, imgType_t type, int flags )
 	if ( mips > 1 ) {
 		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gl_filter_min );
 		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl_filter_max );
-		if ( r_ext_texture_filter_anisotropic->value > 1.0f && glConfig.maxTextureFilterAnisotropy > 0 )
-			qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, r_ext_texture_filter_anisotropic->value );
+		if ( r_ext_texture_filter_anisotropic->value > 1.0f && glConfig.maxTextureFilterAnisotropy > 0 ) {
+			// capped like NicJK's renderer (r_ext_max_anisotropy 2): a cooked-world pixel reads up to about eight of these
+			// textures, and at 16x the filtering alone halves the frame rate of a city view
+			static cvar_t *r_ddsMaxAnisotropy;
+			float aniso = r_ext_texture_filter_anisotropic->value;
+			if ( !r_ddsMaxAnisotropy )
+				r_ddsMaxAnisotropy = ri.Cvar_Get( "r_ddsMaxAnisotropy", "2", CVAR_ARCHIVE | CVAR_LATCH, "Highest anisotropic filtering for pre-compressed .dds textures (cooked worlds), at most r_ext_texture_filter_anisotropic" );
+			if ( r_ddsMaxAnisotropy->value >= 1.0f && aniso > r_ddsMaxAnisotropy->value )
+				aniso = r_ddsMaxAnisotropy->value;
+			qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso );
+		}
 	} else {
 		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
 		qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
@@ -3121,6 +3136,14 @@ image_t	*R_FindImageFile( const char *name, imgType_t type, int flags )
 	if (!name) {
 		return NULL;
 	}
+
+	// [THEED-OPENJK-005] BEGIN a name too long for image_t (custom player and saber models) is a missing image, not a
+	// dropped game: R_CreateImage would end the connection with ERR_DROP
+	if ( strlen( name ) >= MAX_QPATH ) {
+		ri.Printf( PRINT_WARNING, "R_FindImageFile: image name too long (%d characters, at most %d): %s\n", (int)strlen( name ), MAX_QPATH - 1, name );
+		return NULL;
+	}
+	// [THEED-OPENJK-005] END
 
 	if ((image = R_GetLoadedImage(name, flags)) != NULL)
 		return image;
