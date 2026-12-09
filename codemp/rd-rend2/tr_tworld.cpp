@@ -441,6 +441,9 @@ valid by restoring what it tracks (program, array buffer, uniform buffer, vertex
 */
 #include "glsl_shaders.h"		// fallback_tworldProgram (glsl/tworld.glsl, made by tools/theed/vk_to_gl_tworld.py)
 
+#ifndef TW_DEFER_OPAQUE_DEFAULT
+#define TW_DEFER_OPAQUE_DEFAULT	"0"
+#endif
 #define TW_UBO_TWORLD	13		// uniform block bindings, above the ones Rend2 uses (UNIFORM_BLOCK_COUNT)
 #define TW_UBO_ENTITY	14
 #define TW_UBO_LAYERED	15
@@ -466,6 +469,7 @@ static struct {
 	byte			*meshScratch;	// load time: one mesh's vertices
 	size_t			instScratchCap;
 	qboolean		blendPending;	// the blended pass waits for the end of the view's sorted draws
+	qboolean		opaquePending;	// the opaque pass too (r_tworldDeferOpaque)
 	GLint			prevVao;		// the vertex array to return to (read from GL: tr.globalVao is cleared when the
 									// renderer restarts for a map while its vertex array stays bound)
 } s_twGL;
@@ -2921,6 +2925,17 @@ void RB_SurfaceTWorld( void *surface )
 		s_twGL.blendPending = qtrue;
 		return;
 	}
+	{
+		// r_tworldDeferOpaque 1: the opaque pass also waits for the end of the view's sorted draws (a renderer whose
+		// surface functions run with another target bound than the one the view ends in)
+		static cvar_t *r_tworldDeferOpaque;
+		if ( !r_tworldDeferOpaque )
+			r_tworldDeferOpaque = ri.Cvar_Get( "r_tworldDeferOpaque", TW_DEFER_OPAQUE_DEFAULT, CVAR_ARCHIVE, "Cooked world: 1 = draw the opaque pass after the view's sorted draws instead of at its own surface" );
+		if ( r_tworldDeferOpaque->integer ) {
+			s_twGL.opaquePending = qtrue;
+			return;
+		}
+	}
 	RB_TWorldInstanced( tw, 0 );
 	RB_TWorldStats( tw, 0 );
 }
@@ -2928,12 +2943,16 @@ void RB_SurfaceTWorld( void *surface )
 void RB_TWorldDeferred( void )
 {
 	tworld_t *tw = s_tworld;
-	if ( !s_twGL.blendPending )
-		return;
-	s_twGL.blendPending = qfalse;
+	const qboolean opaque = s_twGL.opaquePending, blend = s_twGL.blendPending;
+	s_twGL.opaquePending = s_twGL.blendPending = qfalse;
 	if ( !tw || !s_twGL.program )
 		return;
-	RB_TWorldInstanced( tw, 1 );
+	if ( opaque ) {
+		RB_TWorldInstanced( tw, 0 );
+		RB_TWorldStats( tw, 0 );
+	}
+	if ( blend )
+		RB_TWorldInstanced( tw, 1 );
 }
 
 static void RB_TWorldStats( tworld_t *tw, const int pass )

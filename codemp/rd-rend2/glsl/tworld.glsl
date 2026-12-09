@@ -597,6 +597,7 @@ float sun_visibility() {
 in vec4 frag_gi;		// rgb: baked sky and bounce light (source units), a > 0.5: source light
 
 layout(location = 0) out vec4 out_color;
+layout(location = 1) out vec4 out_Glow;		// Rend2 glow buffer (r_dynamicGlow)
 
 // The source scene's view transform (Blender "AgX", look None, exposure 0), measured on a ramp and on random colours
 // pushed through the scene's own display settings (tools/audit_agx_probe.py): an inset matrix, one curve over
@@ -644,11 +645,7 @@ uniform float alpha_test_value;
 const float alpha_test_value = 0.0;
 #endif
 
-void main() {
-#ifdef TW_FLAT
-	out_color = vec4( 0.5, 0.5, 0.5, 1.0 );
-	return;
-#endif
+void tw_main() {
 	vec4 base = texture( texture0, frag_tex_coord );
 
 	if ( alpha_test_func == 1 ) {
@@ -1034,4 +1031,13 @@ void main() {
 	}
 
 	out_color = color;
+}
+
+void main() {
+#ifdef TW_FLAT
+	out_color = vec4( 0.5, 0.5, 0.5, 1.0 );
+#else
+	tw_main();
+#endif
+	out_Glow = vec4( 0.0, 0.0, 0.0, out_color.a );
 }
