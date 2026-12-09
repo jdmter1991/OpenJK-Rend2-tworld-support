@@ -449,6 +449,13 @@ valid by restoring what it tracks (program, array buffer, uniform buffer, vertex
 #define TW_UBO_LAYERED	15
 #define TW_VERTEX_BYTES	36		// position + openness (4 floats), normal (2_10_10_10), two UV sets (4 floats)
 
+typedef void ( APIENTRYP twMultiDrawIndirect_t )( GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride );
+typedef struct {
+	GLuint	count, instanceCount, firstIndex;
+	GLint	baseVertex;
+	GLuint	baseInstance;
+} twDrawCmd_t;					// glMultiDrawElementsIndirect's command, 20 bytes
+
 typedef void ( APIENTRYP twDrawBaseInstance_t )( GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex, GLuint baseinstance );
 
 struct twProg_s {
@@ -465,6 +472,11 @@ static struct {
 	size_t			instCap, uboCap;
 	GLint			uboAlign;
 	twDrawBaseInstance_t	drawBaseInstance;	// GL_ARB_base_instance; NULL: the instance attributes move per draw
+	twMultiDrawIndirect_t	multiDrawIndirect;	// GL_ARB_multi_draw_indirect (with base instance): the depth prepass of
+												// solid materials in a few calls; NULL: one draw each
+	GLuint			indirectBuf;
+	twDrawCmd_t		*cmds;
+	int				cmdCap;
 	byte			*instScratch;	// this pass's instance records, written by the fill jobs, then uploaded
 	byte			*meshScratch;	// load time: one mesh's vertices
 	size_t			instScratchCap;
@@ -607,7 +619,10 @@ static qboolean TW_BuildProgram( void )
 		s_twGL.uboAlign = 256;
 	if ( Q_stristr( glConfigExt.originalExtensionString, "GL_ARB_base_instance" ) )
 		s_twGL.drawBaseInstance = (twDrawBaseInstance_t)ri.GL_GetProcAddress( "glDrawElementsInstancedBaseVertexBaseInstance" );
-	ri.Printf( PRINT_ALL, "R_LoadTWorld: cooked-world programs ready (%s)\n", s_twGL.drawBaseInstance ? "base instance" : "instance attributes per draw" );
+	if ( s_twGL.drawBaseInstance && Q_stristr( glConfigExt.originalExtensionString, "GL_ARB_multi_draw_indirect" ) )
+		s_twGL.multiDrawIndirect = (twMultiDrawIndirect_t)ri.GL_GetProcAddress( "glMultiDrawElementsIndirect" );
+	ri.Printf( PRINT_ALL, "R_LoadTWorld: cooked-world programs ready (%s%s)\n", s_twGL.drawBaseInstance ? "base instance" : "instance attributes per draw",
+		s_twGL.multiDrawIndirect ? ", indirect prepass" : "" );
 	return qtrue;
 }
 
@@ -626,6 +641,8 @@ static void TW_FreeGL( void )
 	if ( s_twGL.ibo ) qglDeleteBuffers( 1, &s_twGL.ibo );
 	if ( s_twGL.instBuf ) qglDeleteBuffers( 1, &s_twGL.instBuf );
 	if ( s_twGL.ubo ) qglDeleteBuffers( 1, &s_twGL.ubo );
+	if ( s_twGL.indirectBuf ) qglDeleteBuffers( 1, &s_twGL.indirectBuf );
+	if ( s_twGL.cmds ) Z_Free( s_twGL.cmds );
 	TW_FreeProgram( &s_twGL.prog[0] );
 	TW_FreeProgram( &s_twGL.prog[1] );
 	TW_FreeProgram( &s_twGL.prog[2] );
@@ -2762,6 +2779,77 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 	if ( !r_tworldDepthPrepass )
 		r_tworldDepthPrepass = ri.Cvar_Get( "r_tworldDepthPrepass", "1", CVAR_ARCHIVE, "Cooked world: 1 = solid materials write depth first and are shaded once per visible pixel (Rend2)" );
 	const int prepass = ( pass == 0 && r_tworldDepthPrepass->integer && s_twGL.prog[2].program && !s_twDebugFlat ) ? 1 : 0;
+	// [Rend2] the depth prepass of solid, not alpha-tested materials: one program, no textures, almost no state
+	// changes, so it goes to the GPU as a few indirect multi-draws (grouped by culling and polygon offset) instead of
+	// one call per material range. Drawn before the alpha-tested ones: the solid occluders first.
+	qboolean prepassBatched = qfalse;
+	static cvar_t *r_tworldIndirectPrepass;
+	if ( !r_tworldIndirectPrepass )
+		r_tworldIndirectPrepass = ri.Cvar_Get( "r_tworldIndirectPrepass", "1", CVAR_ARCHIVE, "Cooked world: 1 = the depth prepass of solid materials as indirect multi-draws (GL_ARB_multi_draw_indirect), 0 = one draw each" );
+	if ( prepass && s_twGL.multiDrawIndirect && r_tworldIndirectPrepass->integer ) {
+		int groupCount[6] = { 0, 0, 0, 0, 0, 0 }, groupStart[6], groupCursor[6], numCmds = 0, g;
+		for ( k = 0; k < 2; k++ ) {
+			// k = 0: count per group, k = 1: write the commands
+			if ( k == 1 ) {
+				if ( numCmds > s_twGL.cmdCap ) {
+					if ( s_twGL.cmds )
+						Z_Free( s_twGL.cmds );
+					s_twGL.cmdCap = numCmds + numCmds / 2;
+					s_twGL.cmds = (twDrawCmd_t *)Z_Malloc( (int)( sizeof( twDrawCmd_t ) * s_twGL.cmdCap ), TAG_GENERAL, qfalse );
+				}
+				for ( g = 0, j = 0; g < 6; g++ ) {
+					groupStart[g] = groupCursor[g] = j;
+					j += groupCount[g];
+				}
+			}
+			for ( i = 0; i < numDrawList; i++ ) {
+				const int s = tw->drawList[i];
+				const tworldSub_t *sub = &tw->subs[s];
+				const shaderStage_t *stage = sub->shader->stages[0];
+				int cullKey;
+				if ( !tw->batchCount[s] || !stage || stage->alphaTestType != ALPHA_TEST_NONE
+					|| ( stage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) || !( stage->stateBits & GLS_DEPTHMASK_TRUE ) )
+					continue;
+				if ( sub->shader->cullType == CT_TWO_SIDED ) {
+					cullKey = 0;
+				} else {
+					qboolean cullFront = (qboolean)( sub->shader->cullType == CT_FRONT_SIDED );
+					if ( mirror )
+						cullFront = (qboolean)!cullFront;
+					cullKey = cullFront ? 1 : 2;
+				}
+				g = cullKey * 2 + ( sub->shader->polygonOffset ? 1 : 0 );
+				if ( k == 0 ) {
+					groupCount[g]++;
+					numCmds++;
+				} else {
+					twDrawCmd_t *c = &s_twGL.cmds[groupCursor[g]++];
+					c->count = sub->surf.numIndexes;
+					c->instanceCount = (GLuint)tw->batchCount[s];
+					c->firstIndex = sub->surf.indexOffset;
+					c->baseVertex = (GLint)sub->surf.baseVertex;
+					c->baseInstance = (GLuint)tw->batchStart[s];
+				}
+			}
+		}
+		if ( numCmds ) {
+			if ( !s_twGL.indirectBuf )
+				qglGenBuffers( 1, &s_twGL.indirectBuf );
+			qglBindBuffer( GL_DRAW_INDIRECT_BUFFER, s_twGL.indirectBuf );
+			qglBufferData( GL_DRAW_INDIRECT_BUFFER, (GLsizeiptr)( sizeof( twDrawCmd_t ) * numCmds ), s_twGL.cmds, GL_STREAM_DRAW );
+			qglUseProgram( s_twGL.prog[2].program );
+			for ( g = 0; g < 6; g++ ) {
+				if ( !groupCount[g] )
+					continue;
+				GL_State( GLS_DEPTHMASK_TRUE | GLS_COLORMASK_BITS | ( ( g & 1 ) ? GLS_POLYGON_OFFSET_FILL : 0 ) );
+				GL_Cull( ( g >> 1 ) == 0 ? CT_TWO_SIDED : ( ( g >> 1 ) == 1 ? CT_FRONT_SIDED : CT_BACK_SIDED ) );
+				s_twGL.multiDrawIndirect( GL_TRIANGLES, GL_UNSIGNED_INT, BUFFER_OFFSET( (size_t)groupStart[g] * sizeof( twDrawCmd_t ) ), groupCount[g], 0 );
+			}
+			qglBindBuffer( GL_DRAW_INDIRECT_BUFFER, 0 );
+		}
+		prepassBatched = qtrue;
+	}
+
 	for ( int dp = prepass ? 0 : 1; dp < 2; dp++ ) {
 	GLuint curProg = 0;
 	lastAlphaType = -1;
@@ -2785,7 +2873,7 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 		const qboolean alphaTested = (qboolean)( stage->alphaTestType != ALPHA_TEST_NONE );
 		const qboolean solid = (qboolean)( pass == 0 && !( stage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) )
 			&& ( stage->stateBits & GLS_DEPTHMASK_TRUE ) );
-		if ( dp == 0 && !solid )
+		if ( dp == 0 && ( !solid || ( prepassBatched && !alphaTested ) ) )
 			continue;
 		// profiling (r_tworldDebugSkip): 1 = leave out alpha-tested materials, 2 = leave out the shading of solid ones,
 		// 4 = leave out blended ones
