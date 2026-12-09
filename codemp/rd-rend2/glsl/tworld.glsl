@@ -443,15 +443,15 @@ float sun_fine_tap( ivec2 b2, vec2 f2, float ref, vec2 slope, float behindMargin
 	// steps behind the edge the surface in the rest of the texel lies (4095: nothing there). The light that passes
 	// the edge reaches that surface only; what lies deeper still has that surface in the way as well.
 	vec4 g16 = floor( vec4( t00.y, t10.y, t01.y, t11.y ) * 65535.0 + 0.5 );
-	bool packed = u_tw.lightColor[2].z > 1.5;
-	vec4 c4 = packed ? min( mod( g16, 16.0 ) * ( 1.0 / 15.0 ), vec4( 1.0 ) ) : vec4( 1.0 );
+	bool tw_packed = u_tw.lightColor[2].z > 1.5;
+	vec4 c4 = tw_packed ? min( mod( g16, 16.0 ) * ( 1.0 / 15.0 ), vec4( 1.0 ) ) : vec4( 1.0 );
 	vec4 back = floor( g16 * ( 1.0 / 16.0 ) );
 	vec4 r4 = vec4( ref ) + vec4( dot( slope, -f2 ), dot( slope, vec2( 1.0, 0.0 ) - f2 ), dot( slope, vec2( 0.0, 1.0 ) - f2 ), dot( slope, vec2( 1.0 ) - f2 ) );
 	// an edge texel holds the depth of the caster's deepest sample in it, which can sit a third of a texel from
 	// the centre: that much of the receiver's own slope is allowed there, so the caster never shades itself
 	r4 -= step( c4, vec4( 0.999 ) ) * ( 0.36 * ( abs( slope.x ) + abs( slope.y ) ) );
 	vec4 passes = vec4( 1.0 ) - c4;
-	if ( packed ) {
+	if ( tw_packed ) {
 		vec4 limit = d4 + back * ( 1.0 / 65535.0 ) + vec4( behindMargin + 0.5 * ( abs( slope.x ) + abs( slope.y ) ) );
 		passes *= max( vec4( lessThanEqual( r4, limit ) ), step( vec4( 4094.5 ), back ) );
 	}
@@ -466,12 +466,12 @@ float sun_fine_texel( ivec2 t, float r, vec2 slope, float behindMargin, out floa
 	vec2 tx = texelFetch( texture6, t, 0 ).rg;
 	d = tx.x;
 	float g16 = floor( tx.y * 65535.0 + 0.5 );
-	bool packed = u_tw.lightColor[2].z > 1.5;
-	float c = packed ? min( mod( g16, 16.0 ) * ( 1.0 / 15.0 ), 1.0 ) : 1.0;
+	bool tw_packed = u_tw.lightColor[2].z > 1.5;
+	float c = tw_packed ? min( mod( g16, 16.0 ) * ( 1.0 / 15.0 ), 1.0 ) : 1.0;
 	float back = floor( g16 * ( 1.0 / 16.0 ) );
 	r -= step( c, 0.999 ) * ( 0.36 * ( abs( slope.x ) + abs( slope.y ) ) );
 	float passes = 1.0 - c;
-	if ( packed ) {
+	if ( tw_packed ) {
 		float limit = d + back * ( 1.0 / 65535.0 ) + behindMargin + 0.5 * ( abs( slope.x ) + abs( slope.y ) );
 		passes *= max( ( r <= limit ) ? 1.0 : 0.0, step( 4094.5, back ) );
 	}

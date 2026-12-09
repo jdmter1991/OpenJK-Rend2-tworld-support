@@ -3001,7 +3001,8 @@ static image_t *R_LoadDDSImage( const char *name, imgType_t type, int flags )
 		} else if ( dxgi == 76 || dxgi == 77 || dxgi == 78 ) {
 			internalFormat = srgb ? GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT; blockBytes = 16;
 		} else if ( dxgi == 97 || dxgi == 98 || dxgi == 99 ) {
-			if ( glRefConfig.textureCompression & TCR_BPTC ) {
+			// (asks the driver, not r_ext_compressed_textures: these blocks are uploaded as they are, not compressed here)
+			if ( ( glRefConfig.textureCompression & TCR_BPTC ) || Q_stristr( glConfigExt.originalExtensionString, "GL_ARB_texture_compression_bptc" ) ) {
 				internalFormat = srgb ? GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_ARB : GL_COMPRESSED_RGBA_BPTC_UNORM_ARB; blockBytes = 16;
 			}
 		} else if ( dxgi == 56 ) {

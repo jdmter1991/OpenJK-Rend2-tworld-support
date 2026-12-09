@@ -12,11 +12,16 @@
 #                                        which the instance record carries in in_gi.b)
 #   - dFdy                             -> -dFdy: GL's window y runs up, Vulkan's down (normal maps, flat normals)
 #   - textureGather( s, p, 0 )         -> textureGather( s, p ) (GL_ARB_texture_gather; component 0 is the default)
+#   - names GLSL 1.50 reserves (packed, sample, filter, ...) get a tw_ prefix
 # The output is one Rend2 .glsl file with /*[Vertex]*/ and /*[Fragment]*/ sections (compact_glsl turns it into
 # fallback_tworldProgram).
 import re
 import sys
 from pathlib import Path
+
+
+RESERVED_150 = ('packed', 'input', 'output', 'filter', 'sample', 'active', 'common', 'partition', 'half', 'fixed',
+                'superp', 'interface', 'long', 'short', 'double', 'unsigned', 'resource', 'patch', 'subroutine')
 
 
 def convert(src: str, stage: str) -> str:
@@ -60,6 +65,11 @@ def convert(src: str, stage: str) -> str:
             is_varying = (stage == 'vertex' and direction == 'out') or (stage == 'fragment' and direction == 'in')
             if is_varying:
                 ln = m.group(1) + m.group(2) + direction + m.group(4)
+        # names that GLSL 1.50 reserves (allowed in 4.50): renamed outside comments
+        code, sep, comment = ln.partition('//')
+        for w in RESERVED_150:
+            code = re.sub(r'\b' + w + r'\b', 'tw_' + w, code)
+        ln = code + sep + comment
         ln = ln.replace('gl_VertexIndex', '( gl_VertexID - int( in_gi.b ) )')
         ln = re.sub(r'\bdFdy\s*\(', 'tw_dFdy(', ln)
         ln = re.sub(r'textureGather\(\s*([^,]+),\s*([^;]+?),\s*0\s*\)', r'textureGather( \1, \2 )', ln)
