@@ -1035,6 +1035,12 @@ void tw_main() {
 
 void main() {
 #ifdef TW_FLAT
+#ifdef TW_ALPHA_TEST
+	float ta = texture( texture0, frag_tex_coord ).a;
+	if ( alpha_test_func == 1 ) { if ( ta == alpha_test_value ) discard; }
+	else if ( alpha_test_func == 2 ) { if ( ta >= alpha_test_value ) discard; }
+	else if ( alpha_test_func == 3 ) { if ( ta < alpha_test_value ) discard; }
+#endif
 	out_color = vec4( 0.5, 0.5, 0.5, 1.0 );
 #else
 	tw_main();
