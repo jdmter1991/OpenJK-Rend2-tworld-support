@@ -455,7 +455,7 @@ struct twProg_s {
 
 static struct {
 	qboolean		tried;			// the program was built (or failed) for this GL context
-	struct twProg_s	prog[2];		// 0: solid (no alpha test: no discard, early depth test), 1: alpha-tested materials
+	struct twProg_s	prog[3];		// 0: solid (no alpha test: no discard, early depth test), 1: alpha-tested materials, 2: profiling (flat)
 	GLuint			program;		// prog[0].program: non-zero once the shaders are ready
 	GLuint			vao, vbo, ibo;	// all meshes in one vertex and one index buffer
 	GLuint			instBuf, ubo;
@@ -593,6 +593,8 @@ static qboolean TW_BuildProgram( void )
 		return qfalse;
 	}
 	s_twGL.program = s_twGL.prog[0].program;
+	// profiling variant (r_tworldDebugFlat 1): every pixel a constant colour, the fragment work left out
+	TW_BuildOne( &s_twGL.prog[2], vsrc, vline, fsrc, fline, "#define TW_FLAT\n" );
 
 	qglGetIntegerv( GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &s_twGL.uboAlign );
 	if ( s_twGL.uboAlign < 16 )
@@ -620,6 +622,7 @@ static void TW_FreeGL( void )
 	if ( s_twGL.ubo ) qglDeleteBuffers( 1, &s_twGL.ubo );
 	TW_FreeProgram( &s_twGL.prog[0] );
 	TW_FreeProgram( &s_twGL.prog[1] );
+	TW_FreeProgram( &s_twGL.prog[2] );
 	if ( s_twGL.instScratch )
 		Z_Free( s_twGL.instScratch );
 	Com_Memset( &s_twGL, 0, sizeof( s_twGL ) );
@@ -917,6 +920,7 @@ typedef struct twLayer_s {
 } twLayer_t;
 
 static int s_twLodDebug;
+static int s_twDebugFlat;		// r_tworldDebugFlat for this pass
 static int s_twShadowFineLod;		// r_tworldShadowFineLod for this pass			// r_tworldLodDebug for this pass (set before the records are written)
 static int s_twLayered;			// this pass draws layered materials with their formula (set before the records are written)
 
@@ -2702,6 +2706,10 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 		Matrix16Multiply( backEnd.viewParms.projectionMatrix, backEnd.viewParms.world.modelViewMatrix, mvp );
 		qglUseProgram( s_twGL.prog[1].program );
 		qglUniformMatrix4fv( s_twGL.prog[1].locMvp, 1, GL_FALSE, mvp );
+		if ( s_twGL.prog[2].program ) {
+			qglUseProgram( s_twGL.prog[2].program );
+			qglUniformMatrix4fv( s_twGL.prog[2].locMvp, 1, GL_FALSE, mvp );
+		}
 		qglUseProgram( s_twGL.prog[0].program );
 		qglUniformMatrix4fv( s_twGL.prog[0].locMvp, 1, GL_FALSE, mvp );
 		glState.currentProgram = NULL;
@@ -2725,6 +2733,25 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 		GL_DepthRange( 0.0f, 1.0f );
 	}
 	int lastAlphaType = -1, lastLayerBound = 0;
+	{
+		static cvar_t *r_tworldDebugFlat;
+		if ( !r_tworldDebugFlat )
+			r_tworldDebugFlat = ri.Cvar_Get( "r_tworldDebugFlat", "0", CVAR_TEMP, "Cooked world profiling: 1 = every pixel one constant colour (the fragment shader's work left out)" );
+		s_twDebugFlat = r_tworldDebugFlat->integer;
+	}
+
+	// [Rend2] depth prepass (r_tworldDepthPrepass): the solid materials first write depth only, with the program that
+	// does no fragment work; then they are shaded where their depth is the one that stayed (depth test "equal", no
+	// depth write), so each visible pixel of the city runs the full fragment shader once. Measured on the Theed views:
+	// the fragment shader is about seven eighths of the pass and the city overlaps itself several times over.
+	static cvar_t *r_tworldDepthPrepass;
+	if ( !r_tworldDepthPrepass )
+		r_tworldDepthPrepass = ri.Cvar_Get( "r_tworldDepthPrepass", "1", CVAR_ARCHIVE, "Cooked world: 1 = solid materials write depth first and are shaded once per visible pixel (Rend2)" );
+	const int prepass = ( pass == 0 && r_tworldDepthPrepass->integer && s_twGL.prog[2].program && !s_twDebugFlat ) ? 1 : 0;
+	for ( int dp = prepass ? 0 : 1; dp < 2; dp++ ) {
+	lastAlphaType = -1;
+	if ( dp == 0 )
+		qglUseProgram( s_twGL.prog[2].program );
 
 	// opaque pass: nearest batch first; blended pass: the fixed order
 	for ( i = 0; i < ( pass == 0 ? numDrawList : tw->numSubs ); i++ ) {
@@ -2740,11 +2767,20 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 		stage = sub->shader->stages[0];
 		if ( !stage )
 			continue;
+		// solid: opaque, writes depth, no alpha test (those are the materials of the depth prepass)
+		const qboolean solid = (qboolean)( pass == 0 && stage->alphaTestType == ALPHA_TEST_NONE
+			&& !( stage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) && ( stage->stateBits & GLS_DEPTHMASK_TRUE ) );
+		if ( dp == 0 && !solid )
+			continue;
 
 		{
 			// render state from the material's shader script: blend, depth write, depth test, polygon offset, culling
 			// (a mirror view flips which side is culled)
 			uint32_t bits = stage->stateBits;
+			if ( dp == 0 )
+				bits = GLS_DEPTHMASK_TRUE | GLS_COLORMASK_BITS;
+			else if ( prepass && solid )
+				bits = ( bits & ~( GLS_DEPTHMASK_TRUE | GLS_DEPTHFUNC_BITS ) ) | GLS_DEPTHFUNC_EQUAL;
 			if ( sub->shader->polygonOffset )
 				bits |= GLS_POLYGON_OFFSET_FILL;
 			GL_State( bits );
@@ -2756,7 +2792,7 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 					cullFront = (qboolean)!cullFront;
 				GL_Cull( cullFront ? CT_FRONT_SIDED : CT_BACK_SIDED );
 			}
-			if ( (int)stage->alphaTestType != lastAlphaType ) {
+			if ( dp == 1 && (int)stage->alphaTestType != lastAlphaType ) {
 				// the shader's alpha test functions: 1 discard a == v, 2 discard a >= v, 3 discard a < v
 				int func = 0;
 				float value = 0.0f;
@@ -2769,7 +2805,9 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 				default: break;
 				}
 				// solid materials use the program without the test; alpha-tested ones the other, with its function
-				if ( func ) {
+				if ( s_twDebugFlat && s_twGL.prog[2].program ) {
+					qglUseProgram( s_twGL.prog[2].program );
+				} else if ( func ) {
 					qglUseProgram( s_twGL.prog[1].program );
 					qglUniform1i( s_twGL.prog[1].locAlphaFunc, func );
 					qglUniform1f( s_twGL.prog[1].locAlphaValue, value );
@@ -2779,6 +2817,8 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 			}
 		}
 
+		if ( dp == 0 )
+			goto draw;		// the depth-only program reads no texture
 		image = stage->bundle[0].image[0] ? stage->bundle[0].image[0] : tr.whiteImage;
 		GL_BindToTMU( image, 0 );
 		{
@@ -2810,6 +2850,7 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 			}
 		}
 
+draw:
 		if ( s_twGL.drawBaseInstance ) {
 			s_twGL.drawBaseInstance( GL_TRIANGLES, (GLsizei)sub->surf.numIndexes, GL_UNSIGNED_INT,
 				BUFFER_OFFSET( (size_t)sub->surf.indexOffset * sizeof( uint32_t ) ), count, (GLint)sub->surf.baseVertex, (GLuint)tw->batchStart[s] );
@@ -2819,8 +2860,11 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 				BUFFER_OFFSET( (size_t)sub->surf.indexOffset * sizeof( uint32_t ) ), count, (GLint)sub->surf.baseVertex );
 		}
 
-		draws++;
-		indexes += sub->surf.numIndexes * count;
+		if ( dp == 1 ) {
+			draws++;
+			indexes += sub->surf.numIndexes * count;
+		}
+	}
 	}
 
 	// [Rend2] back to the state Rend2's caches describe
