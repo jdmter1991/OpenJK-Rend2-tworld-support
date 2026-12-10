@@ -308,6 +308,10 @@ two Theed pk3s go to a mod folder (here `theed`). Start with
 Requirements: OpenGL 3.2 with `GL_ARB_texture_gather` and `GL_ARB_explicit_attrib_location` (`GL_ARB_base_instance`
 recommended); about 4 GB of video memory for the map.
 
+Release package (GitHub releases of this repository): `cmake --install OpenJK-TheedRend2-build --config RelWithDebInfo
+--prefix <dir>` and zip `<dir>/JediAcademy` with `README_THEED.txt`. Players copy it into GameData; the game modules
+must be in `base/` (OpenJK does not load them from the `OpenJK/` folder for the base game).
+
 ---
 
 ## G. Known limitations

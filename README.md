@@ -1,3 +1,14 @@
+# OpenJK-TheedRend2 (Naboo Theed for Rend2)
+
+This fork of OpenJK adds the cooked-world renderer for the [Naboo Theed (BF2017) port](https://www.moddb.com/games/star-wars-jedi-academy/addons/naboo-theed-bf2017-port-beta-7)
+to the Rend2 renderer (multiplayer). Stock Rend2 draws only the sky on this map.
+
+- **Download:** [latest release](https://github.com/jdmter1991/OpenJK-TheedRend2/releases/latest) (Windows x64; see `README_THEED.txt` in the zip).
+- **Changes, measurements and how to port them by hand:** [docs/THEED_REND2_OPENJK_MANUAL_PORTING_GUIDE.md](docs/THEED_REND2_OPENJK_MANUAL_PORTING_GUIDE.md). Every change is marked `[THEED-OPENJK-NNN]`.
+- The single-player version for Movie Duels: [MD-SP-TheedRend2](https://github.com/jdmter1991/MD-SP-TheedRend2). The Vulkan original: [NicJK_Unlimited](https://github.com/jdmter1991/NicJK_Unlimited).
+
+---
+
 # OpenJK
 
 OpenJK is a community effort to maintain and improve the game and engine powering Jedi Academy and Jedi Outcast, while maintaining _full backwards compatibility_ with the existing games and mods.  
