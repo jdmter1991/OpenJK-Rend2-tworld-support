@@ -1,6 +1,6 @@
 # OpenJK Rend2 – Naboo Theed Large-World Support and Manual Reimplementation Guide
 
-This guide describes every change made in the fork `OpenJK-TheedRend2` (branch `theed-rend2-openjk`) so that the
+This guide describes every change made in the fork `OpenJK-Rend2-tworld-support` (branch `theed-rend2-openjk`) so that the
 Naboo Theed map loads, renders and plays in OpenJK's multiplayer Rend2 renderer (`codemp/rd-rend2`). It is written so
 that a Rend2 maintainer can re-implement each change by hand in upstream OpenJK, or in another Rend2 fork, without
 merging this branch. Every change is marked in the source with `// [THEED-OPENJK-NNN] BEGIN` / `END` (or a one-line
@@ -297,8 +297,8 @@ of CPU per frame (hall: draw submission 4.8 → 4.1 ms).
 ## F. Build instructions
 
 ```
-cmake -S OpenJK-TheedRend2 -B OpenJK-TheedRend2-build -G "Visual Studio 17 2022" -A x64 -DBuildPortableVersion=ON
-cmake --build OpenJK-TheedRend2-build --config RelWithDebInfo --parallel 4
+cmake -S OpenJK-Rend2-tworld-support -B OpenJK-Rend2-tworld-support-build -G "Visual Studio 17 2022" -A x64 -DBuildPortableVersion=ON
+cmake --build OpenJK-Rend2-tworld-support-build --config RelWithDebInfo --parallel 4
 ```
 
 Install for testing: copy `openjk.x86_64.exe`, `openjkded.x86_64.exe`, `rd-rend2_x86_64.dll`, `rd-vanilla_x86_64.dll`
@@ -308,7 +308,7 @@ two Theed pk3s go to a mod folder (here `theed`). Start with
 Requirements: OpenGL 3.2 with `GL_ARB_texture_gather` and `GL_ARB_explicit_attrib_location` (`GL_ARB_base_instance`
 recommended); about 4 GB of video memory for the map.
 
-Release package (GitHub releases of this repository): `cmake --install OpenJK-TheedRend2-build --config RelWithDebInfo
+Release package (GitHub releases of this repository): `cmake --install OpenJK-Rend2-tworld-support-build --config RelWithDebInfo
 --prefix <dir>` and zip `<dir>/JediAcademy` with `README_THEED.txt`. Players copy it into GameData; the game modules
 must be in `base/` (OpenJK does not load them from the `OpenJK/` folder for the base game).
 
@@ -343,4 +343,4 @@ must be in `base/` (OpenJK does not load them from the `OpenJK/` folder for the 
 - [ ] 31 vanilla bots, Rend2 defaults: ≥ 60 fps average and ≥ 45 fps 1 % low on every view (most views reach it; hall and avenue stay around 50–60 fps average, and bot benchmarks vary by up to ±30 % between runs)
 - [x] Regression map `mp/ffa1` unaffected
 - [ ] Same performance as NicJK Vulkan
-- [x] Published on GitHub: https://github.com/jdmter1991/OpenJK-TheedRend2 (a standalone repository with OpenJK's history; GitHub allows only one fork of OpenJK per account)
+- [x] Published on GitHub: https://github.com/jdmter1991/OpenJK-Rend2-tworld-support (a standalone repository with OpenJK's history; GitHub allows only one fork of OpenJK per account)
