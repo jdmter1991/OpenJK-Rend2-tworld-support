@@ -871,6 +871,7 @@ R_AddWorldSurfaces
 =============
 */
 void R_AddWorldSurfaces( viewParms_t *viewParms, trRefdef_t *refdef ) {
+	trProfScope_t prof( TR_PROF_WORLD );		// [THEED-OPENJK-007]
 	int planeBits, dlightBits, pshadowBits;
 
 	if ( !r_drawworld->integer ) {
@@ -881,8 +882,15 @@ void R_AddWorldSurfaces( viewParms_t *viewParms, trRefdef_t *refdef ) {
 		return;
 	}
 
+	// [THEED-OPENJK-008] BEGIN a world with almost nothing to draw in a huge tree: Naboo Theed's BSP holds six sky faces
+	// and a tree of millions of nodes built from its collision brushes, without visibility data. Walking that tree
+	// every view cost about 5 ms per frame for nothing; mark every surface visible instead
+	const qboolean trivialWorld = (qboolean)( tr.world->numWorldSurfaces <= 64 && tr.world->numMergedSurfaces <= 64
+		&& tr.world->numnodes > 65536 );
+	// [THEED-OPENJK-008] END
+
 	// determine which leaves are in the PVS / areamask
-	if (!(viewParms->flags & VPF_DEPTHSHADOW)) {
+	if (!(viewParms->flags & VPF_DEPTHSHADOW) && !trivialWorld) {
 		R_MarkLeaves();
 	}
 
@@ -909,6 +917,22 @@ void R_AddWorldSurfaces( viewParms_t *viewParms, trRefdef_t *refdef ) {
 			pshadowBits = 0;
 	}
 
+	// [THEED-OPENJK-008] BEGIN
+	if ( trivialWorld ) {
+		for ( int i = 0; i < tr.world->numWorldSurfaces; i++ ) {
+			tr.world->surfacesViewCount[i] = tr.viewCount;
+			tr.world->surfacesDlightBits[i] = dlightBits;
+			tr.world->surfacesPshadowBits[i] = pshadowBits;
+		}
+		for ( int i = 0; i < tr.world->numMergedSurfaces; i++ ) {
+			tr.world->mergedSurfacesViewCount[i] = tr.viewCount;
+			tr.world->mergedSurfacesDlightBits[i] = dlightBits;
+			tr.world->mergedSurfacesPshadowBits[i] = pshadowBits;
+		}
+		AddPointToBounds( tr.world->nodes[0].mins, viewParms->visBounds[0], viewParms->visBounds[1] );
+		AddPointToBounds( tr.world->nodes[0].maxs, viewParms->visBounds[0], viewParms->visBounds[1] );
+	} else
+	// [THEED-OPENJK-008] END
 	R_RecursiveWorldNode(tr.world->nodes, planeBits, dlightBits, pshadowBits);
 
 	// now add all the potentially visible surfaces

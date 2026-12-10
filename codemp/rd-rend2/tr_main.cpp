@@ -1831,7 +1831,49 @@ void R_AddDrawSurf(
 R_SortAndSubmitDrawSurfs
 =================
 */
+// [THEED-OPENJK-007] BEGIN
+#include <chrono>
+double tr_profMs[TR_PROF_COUNT];
+int tr_profCalls[TR_PROF_COUNT];
+
+double R_ProfNow( void )
+{
+	return std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now().time_since_epoch() ).count();
+}
+
+// called once per frame (RE_EndFrame)
+void R_ProfReport( void )
+{
+	static cvar_t *r_profileFrame;
+	static int frames, lastTime;
+	static const char *names[TR_PROF_COUNT] = { "scene", "world", "entities", "ghoul2", "sort", "bones", "backend", "swap" };
+	if ( !r_profileFrame )
+		r_profileFrame = ri.Cvar_Get( "r_profileFrame", "0", CVAR_TEMP, "Print the renderer's CPU milliseconds per frame by stage, once per second" );
+	if ( !r_profileFrame->integer ) {
+		Com_Memset( tr_profMs, 0, sizeof( tr_profMs ) );
+		Com_Memset( tr_profCalls, 0, sizeof( tr_profCalls ) );
+		frames = 0;
+		lastTime = ri.Milliseconds();
+		return;
+	}
+	frames++;
+	if ( ri.Milliseconds() - lastTime >= 1000 && frames > 0 ) {
+		char line[512];
+		int i;
+		line[0] = 0;
+		for ( i = 0; i < TR_PROF_COUNT; i++ )
+			Q_strcat( line, sizeof( line ), va( "%s %.2f (%d) ", names[i], tr_profMs[i] / frames, tr_profCalls[i] / frames ) );
+		ri.Printf( PRINT_ALL, "RPROF ms/frame over %d frames: %s\n", frames, line );
+		Com_Memset( tr_profMs, 0, sizeof( tr_profMs ) );
+		Com_Memset( tr_profCalls, 0, sizeof( tr_profCalls ) );
+		frames = 0;
+		lastTime = ri.Milliseconds();
+	}
+}
+// [THEED-OPENJK-007] END
+
 void R_SortAndSubmitDrawSurfs( drawSurf_t *drawSurfs, int numDrawSurfs ) {
+	trProfScope_t prof( TR_PROF_SORT );		// [THEED-OPENJK-007]
 	// it is possible for some views to not have any surfaces
 	if (numDrawSurfs < 1)
 		return;
@@ -1975,6 +2017,7 @@ R_AddEntitySurfaces
 */
 static void R_AddEntitySurfaces(const trRefdef_t *refdef)
 {
+	trProfScope_t prof( TR_PROF_ENTITIES );		// [THEED-OPENJK-007]
 	if ( !r_drawentities->integer )
 	{
 		return;

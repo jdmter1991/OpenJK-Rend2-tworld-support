@@ -2850,37 +2850,11 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 		prepassBatched = qtrue;
 	}
 
-	for ( int dp = prepass ? 0 : 1; dp < 2; dp++ ) {
 	GLuint curProg = 0;
-	lastAlphaType = -1;
 
-	// opaque pass: nearest batch first; blended pass: the fixed order
-	for ( i = 0; i < ( pass == 0 ? numDrawList : tw->numSubs ); i++ ) {
-		const int s = ( pass == 0 ) ? tw->drawList[i] : tw->subOrder[i];
-		const int count = tw->batchCount[s];
-		tworldSub_t *sub = &tw->subs[s];
-		const shaderStage_t *stage;
+	// the per-range setup: render state, program and textures of one material range. dp 0 = depth prepass, 1 = shading
+	auto setupRange = [&]( tworldSub_t *sub, const shaderStage_t *stage, const qboolean alphaTested, const qboolean solid, const int dp ) {
 		image_t *image;
-
-		if ( !count )
-			continue;
-
-		stage = sub->shader->stages[0];
-		if ( !stage )
-			continue;
-		// in the depth prepass: every opaque material that writes depth, alpha-tested ones included (foliage: its
-		// prepass program reads only the texture's alpha). Shaded afterwards with depth test "equal" and no discard
-		const qboolean alphaTested = (qboolean)( stage->alphaTestType != ALPHA_TEST_NONE );
-		const qboolean solid = (qboolean)( pass == 0 && !( stage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) )
-			&& ( stage->stateBits & GLS_DEPTHMASK_TRUE ) );
-		if ( dp == 0 && ( !solid || ( prepassBatched && !alphaTested ) ) )
-			continue;
-		// profiling (r_tworldDebugSkip): 1 = leave out alpha-tested materials, 2 = leave out the shading of solid ones,
-		// 4 = leave out blended ones
-		if ( dp == 1 && s_twDebugSkip && ( ( ( s_twDebugSkip & 1 ) && alphaTested )
-			|| ( ( s_twDebugSkip & 2 ) && solid && !alphaTested ) || ( ( s_twDebugSkip & 4 ) && pass == 1 ) ) )
-			continue;
-
 		{
 			// render state from the material's shader script: blend, depth write, depth test, polygon offset, culling
 			// (a mirror view flips which side is culled)
@@ -2942,7 +2916,7 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 				image = ly ? ( ly->dirt ? ly->dirt : tr.whiteImage ) : ( stage->bundle[0].image[0] ? stage->bundle[0].image[0] : tr.whiteImage );
 				GL_BindToTMU( image, 0 );
 			}
-			goto draw;
+			return;
 		}
 		image = stage->bundle[0].image[0] ? stage->bundle[0].image[0] : tr.whiteImage;
 		GL_BindToTMU( image, 0 );
@@ -2974,8 +2948,125 @@ static qboolean RB_TWorldInstanced( tworld_t *tw, const int pass )
 				}
 			}
 		}
+	};
 
-draw:
+	// [THEED-OPENJK-009] shading of the opaque pass by material (r_tworldIndirectShading): with the depth prepass the order no longer
+	// matters for overdraw, so the ranges are sorted by material and every material's ranges go to the GPU as one
+	// indirect multi-draw after one setup, instead of one setup and one draw each
+	static cvar_t *r_tworldIndirectShading;
+	if ( !r_tworldIndirectShading )
+		r_tworldIndirectShading = ri.Cvar_Get( "r_tworldIndirectShading", "1", CVAR_ARCHIVE, "Cooked world: 1 = the opaque pass is shaded by material, each material's ranges as one indirect multi-draw (after the depth prepass)" );
+	const qboolean shadeBatched = (qboolean)( prepass && s_twGL.multiDrawIndirect && r_tworldIndirectShading->integer && !s_twDebugFlat && !s_twDebugSkip );
+
+	for ( int dp = prepass ? 0 : 1; dp < 2; dp++ ) {
+	lastAlphaType = -1;
+	// after the prepass (dp 0), before the rest of the shading
+		if ( dp == 1 && shadeBatched ) {
+			// order: counting sort of the opaque ranges by material (stable: near to far within a material)
+			static int *matCount, *ord;
+			static int matCap, ordCap;
+			int numOrd = 0, numCmds = 0, m;
+			if ( tw->numTints + 1 > matCap ) {
+				if ( matCount )
+					Z_Free( matCount );
+				matCap = tw->numTints + 1;
+				matCount = (int *)Z_Malloc( sizeof( int ) * matCap, TAG_GENERAL, qfalse );
+			}
+			if ( numDrawList > ordCap ) {
+				if ( ord )
+					Z_Free( ord );
+				ordCap = numDrawList + numDrawList / 2;
+				ord = (int *)Z_Malloc( sizeof( int ) * ordCap, TAG_GENERAL, qfalse );
+			}
+			Com_Memset( matCount, 0, sizeof( int ) * matCap );
+			for ( i = 0; i < numDrawList; i++ ) {
+				const tworldSub_t *sub = &tw->subs[tw->drawList[i]];
+				const shaderStage_t *stage = sub->shader->stages[0];
+				if ( !tw->batchCount[tw->drawList[i]] || !stage || ( stage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) || !( stage->stateBits & GLS_DEPTHMASK_TRUE ) )
+					continue;
+				matCount[sub->tintIndex]++;
+				numOrd++;
+			}
+			for ( m = 0, j = 0; m < tw->numTints; m++ ) {
+				const int c = matCount[m];
+				matCount[m] = j;
+				j += c;
+			}
+			for ( i = 0; i < numDrawList; i++ ) {
+				const tworldSub_t *sub = &tw->subs[tw->drawList[i]];
+				const shaderStage_t *stage = sub->shader->stages[0];
+				if ( !tw->batchCount[tw->drawList[i]] || !stage || ( stage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) || !( stage->stateBits & GLS_DEPTHMASK_TRUE ) )
+					continue;
+				ord[matCount[sub->tintIndex]++] = tw->drawList[i];
+			}
+			// commands in that order
+			if ( numOrd > s_twGL.cmdCap ) {
+				if ( s_twGL.cmds )
+					Z_Free( s_twGL.cmds );
+				s_twGL.cmdCap = numOrd + numOrd / 2;
+				s_twGL.cmds = (twDrawCmd_t *)Z_Malloc( (int)( sizeof( twDrawCmd_t ) * s_twGL.cmdCap ), TAG_GENERAL, qfalse );
+			}
+			for ( i = 0; i < numOrd; i++ ) {
+				const int s = ord[i];
+				const tworldSub_t *sub = &tw->subs[s];
+				twDrawCmd_t *c = &s_twGL.cmds[numCmds++];
+				c->count = sub->surf.numIndexes;
+				c->instanceCount = (GLuint)tw->batchCount[s];
+				c->firstIndex = sub->surf.indexOffset;
+				c->baseVertex = (GLint)sub->surf.baseVertex;
+				c->baseInstance = (GLuint)tw->batchStart[s];
+				draws++;
+				indexes += sub->surf.numIndexes * tw->batchCount[s];
+			}
+			if ( !s_twGL.indirectBuf )
+				qglGenBuffers( 1, &s_twGL.indirectBuf );
+			qglBindBuffer( GL_DRAW_INDIRECT_BUFFER, s_twGL.indirectBuf );
+			qglBufferData( GL_DRAW_INDIRECT_BUFFER, (GLsizeiptr)( sizeof( twDrawCmd_t ) * ( numCmds ? numCmds : 1 ) ), s_twGL.cmds, GL_STREAM_DRAW );
+			// one setup and one multi-draw per run of ranges with the same material and shader
+			for ( i = 0; i < numOrd; ) {
+				tworldSub_t *sub = &tw->subs[ord[i]];
+				const shaderStage_t *stage = sub->shader->stages[0];
+				int n = 1;
+				while ( i + n < numOrd && tw->subs[ord[i + n]].tintIndex == sub->tintIndex && tw->subs[ord[i + n]].shader == sub->shader )
+					n++;
+				setupRange( sub, stage, (qboolean)( stage->alphaTestType != ALPHA_TEST_NONE ), qtrue, 1 );
+				s_twGL.multiDrawIndirect( GL_TRIANGLES, GL_UNSIGNED_INT, BUFFER_OFFSET( (size_t)i * sizeof( twDrawCmd_t ) ), n, 0 );
+				i += n;
+			}
+			qglBindBuffer( GL_DRAW_INDIRECT_BUFFER, 0 );
+		}
+
+
+	// opaque pass: nearest batch first; blended pass: the fixed order
+	for ( i = 0; i < ( pass == 0 ? numDrawList : tw->numSubs ); i++ ) {
+		const int s = ( pass == 0 ) ? tw->drawList[i] : tw->subOrder[i];
+		const int count = tw->batchCount[s];
+		tworldSub_t *sub = &tw->subs[s];
+		const shaderStage_t *stage;
+
+		if ( !count )
+			continue;
+
+		stage = sub->shader->stages[0];
+		if ( !stage )
+			continue;
+		// in the depth prepass: every opaque material that writes depth, alpha-tested ones included (foliage: its
+		// prepass program reads only the texture's alpha). Shaded afterwards with depth test "equal" and no discard
+		const qboolean alphaTested = (qboolean)( stage->alphaTestType != ALPHA_TEST_NONE );
+		const qboolean solid = (qboolean)( pass == 0 && !( stage->stateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) )
+			&& ( stage->stateBits & GLS_DEPTHMASK_TRUE ) );
+		if ( dp == 0 && ( !solid || ( prepassBatched && !alphaTested ) ) )
+			continue;
+		if ( dp == 1 && shadeBatched && solid )
+			continue;		// shaded by material above
+		// profiling (r_tworldDebugSkip): 1 = leave out alpha-tested materials, 2 = leave out the shading of solid ones,
+		// 4 = leave out blended ones
+		if ( dp == 1 && s_twDebugSkip && ( ( ( s_twDebugSkip & 1 ) && alphaTested )
+			|| ( ( s_twDebugSkip & 2 ) && solid && !alphaTested ) || ( ( s_twDebugSkip & 4 ) && pass == 1 ) ) )
+			continue;
+
+		setupRange( sub, stage, alphaTested, solid, dp );
+
 		if ( s_twGL.drawBaseInstance ) {
 			s_twGL.drawBaseInstance( GL_TRIANGLES, (GLsizei)sub->surf.numIndexes, GL_UNSIGNED_INT,
 				BUFFER_OFFSET( (size_t)sub->surf.indexOffset * sizeof( uint32_t ) ), count, (GLint)sub->surf.baseVertex, (GLuint)tw->batchStart[s] );

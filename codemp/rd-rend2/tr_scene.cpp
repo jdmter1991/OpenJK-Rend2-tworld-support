@@ -520,6 +520,7 @@ to handle mirrors,
 */
 void RE_RenderScene( const refdef_t *fd )
 {
+	trProfScope_t prof( TR_PROF_SCENE );		// [THEED-OPENJK-007]
 	int				startTime;
 
 	if ( !tr.registered ) {

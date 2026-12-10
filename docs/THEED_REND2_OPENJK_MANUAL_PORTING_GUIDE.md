@@ -1,6 +1,6 @@
 # OpenJK Rend2 – Naboo Theed Large-World Support and Manual Reimplementation Guide
 
-This guide describes every change made in the fork `TheedRend2-OpenJK` (branch `theed-rend2-openjk`) so that the
+This guide describes every change made in the fork `OpenJK-TheedRend2` (branch `theed-rend2-openjk`) so that the
 Naboo Theed map loads, renders and plays in OpenJK's multiplayer Rend2 renderer (`codemp/rd-rend2`). It is written so
 that a Rend2 maintainer can re-implement each change by hand in upstream OpenJK, or in another Rend2 fork, without
 merging this branch. Every change is marked in the source with `// [THEED-OPENJK-NNN] BEGIN` / `END` (or a one-line
@@ -182,6 +182,32 @@ python tools/theed/vk_to_gl_tworld.py <NicJK>/codemp/rd-vulkan/shaders/glsl/twor
 end the connection. Found with custom bot models (`models/weapons2/saber_sidious_hd_hero/saber_sidious_hd_d_hero.png`,
 65 characters); not needed by the map itself.
 
+### THEED-OPENJK-007 — Frame profiler (`tr_main.cpp`, `tr_local.h`, `tr_backend.cpp`, `tr_cmds.cpp`, `tr_ghoul2.cpp`, `tr_scene.cpp`)
+
+`r_profileFrame 1` prints once a second `RPROF ms/frame over N frames:` with the CPU time of scene building, world
+surfaces, entities, Ghoul2 surfaces, sorting, bone constants, back end and buffer swap (`trProfScope_t`, an RAII timer
+per stage). Off by default and free when off. It showed that player models are cheap (Ghoul2 about 0.6 ms, bones about
+0.9 ms with 31 bots) and that the BSP walk below cost about 5 ms.
+
+### THEED-OPENJK-008 — Skip the BSP walk for a trivial world (`tr_world.cpp`)
+
+Theed's `.bsp` holds six sky faces and a tree of millions of nodes built from its collision brushes, without
+visibility data. `R_AddWorldSurfaces` walked that tree every view for nothing. When the world has at most 64 surfaces
+and merged surfaces and more than 65,536 nodes, `R_MarkLeaves` and `R_RecursiveWorldNode` are skipped, every surface
+is marked visible, and the root node's bounds go into the view's visible bounds. Normal maps never meet the condition.
+
+### THEED-OPENJK-009 — Batched shading by material (`tr_tworld.cpp`, cvar `r_tworldIndirectShading`, default 1)
+
+With the depth prepass on, the shading pass draws with depth test EQUAL and no depth write, so its draw order no longer
+changes overdraw. The opaque ranges of a view are therefore counting-sorted by material (`tintIndex`) and each run of
+ranges with the same material and program becomes one `glMultiDrawElementsIndirect` call, after one material setup
+(`setupRange`). Alpha-tested and blended ranges keep the per-range path. Needs the prepass and
+`GL_ARB_multi_draw_indirect`; with either missing, or with `r_tworldIndirectShading 0`, the per-range loop is used.
+
+Measured without bots, same spot, switched on and off in one session (`r_profileFrame`, ms per frame): hall 9.4 vs
+10.6–14.9, avenue 10.7–11.3 vs 11.3–12.0, far view s3 6.0 vs 7.2–8.0. Screenshots on and off are the same except for
+foliage that moved with the wind between the shots.
+
 ---
 
 ## D. Manual reimplementation in upstream OpenJK (step by step)
@@ -271,8 +297,8 @@ of CPU per frame (hall: draw submission 4.8 → 4.1 ms).
 ## F. Build instructions
 
 ```
-cmake -S TheedRend2-OpenJK -B TheedRend2-OpenJK-build -G "Visual Studio 17 2022" -A x64 -DBuildPortableVersion=ON
-cmake --build TheedRend2-OpenJK-build --config RelWithDebInfo --parallel 4
+cmake -S OpenJK-TheedRend2 -B OpenJK-TheedRend2-build -G "Visual Studio 17 2022" -A x64 -DBuildPortableVersion=ON
+cmake --build OpenJK-TheedRend2-build --config RelWithDebInfo --parallel 4
 ```
 
 Install for testing: copy `openjk.x86_64.exe`, `openjkded.x86_64.exe`, `rd-rend2_x86_64.dll`, `rd-vanilla_x86_64.dll`
@@ -310,7 +336,7 @@ recommended); about 4 GB of video memory for the map.
 - [x] Opaque pass before Rend2's draw items, blended pass after them; depth-only views skipped
 - [x] Rend2 state caches kept valid (program, buffers, vertex array, textures, render state)
 - [x] Solid / alpha-tested / flat programs; depth prepass
-- [x] 31 vanilla bots, Rend2 defaults: ≥ 60 fps average and ≥ 45 fps 1 % low on every view
+- [ ] 31 vanilla bots, Rend2 defaults: ≥ 60 fps average and ≥ 45 fps 1 % low on every view (most views reach it; hall and avenue stay around 50–60 fps average, and bot benchmarks vary by up to ±30 % between runs)
 - [x] Regression map `mp/ffa1` unaffected
 - [ ] Same performance as NicJK Vulkan
-- [ ] Published fork on GitHub (needs `gh auth login`; not done)
+- [x] Published on GitHub: https://github.com/jdmter1991/OpenJK-TheedRend2 (a standalone repository with OpenJK's history; GitHub allows only one fork of OpenJK per account)

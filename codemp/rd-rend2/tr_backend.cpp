@@ -2506,6 +2506,7 @@ static void RB_UpdateEntityConstants(
 
 static void RB_UpdateGhoul2Constants(gpuFrame_t *frame, const trRefdef_t *refdef)
 {
+	trProfScope_t prof( TR_PROF_BONES );		// [THEED-OPENJK-007]
 	for (int i = 0; i < refdef->num_entities; i++)
 	{
 		const trRefEntity_t *ent = &refdef->entities[i];
@@ -2695,6 +2696,7 @@ RB_SwapBuffers
 =============
 */
 static const void	*RB_SwapBuffers( const void *data ) {
+	trProfScope_t prof( TR_PROF_SWAP );		// [THEED-OPENJK-007]
 	const swapBuffersCommand_t	*cmd;
 
 	// finish any 2D drawing if needed
@@ -3041,6 +3043,7 @@ RB_ExecuteRenderCommands
 ====================
 */
 void RB_ExecuteRenderCommands( const void *data ) {
+	trProfScope_t prof( TR_PROF_BACKEND );		// [THEED-OPENJK-007]
 	int		t1, t2;
 
 	t1 = ri.Milliseconds ();

@@ -3146,6 +3146,7 @@ R_AddGHOULSurfaces
 
 void R_AddGhoulSurfaces( trRefEntity_t *ent, int entityNum )
 {
+	trProfScope_t prof( TR_PROF_GHOUL2 );		// [THEED-OPENJK-007]
 #ifdef G2_PERFORMANCE_ANALYSIS
 	G2PerformanceTimer_R_AddGHOULSurfaces.Start();
 #endif

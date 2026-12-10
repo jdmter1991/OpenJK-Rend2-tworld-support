@@ -2865,6 +2865,24 @@ void		R_TWorldShutdown( void );			// worker threads and GL objects
 qboolean	R_TWorldActive( void );
 // [THEED-OPENJK-002] END
 
+// [THEED-OPENJK-007] BEGIN
+// r_profileFrame: CPU milliseconds per stage of the frame, averaged and printed once per second (tr_main.cpp)
+enum {
+	TR_PROF_SCENE, TR_PROF_WORLD, TR_PROF_ENTITIES, TR_PROF_GHOUL2, TR_PROF_SORT, TR_PROF_BONES, TR_PROF_BACKEND,
+	TR_PROF_SWAP, TR_PROF_COUNT
+};
+extern double tr_profMs[TR_PROF_COUNT];
+extern int tr_profCalls[TR_PROF_COUNT];
+double R_ProfNow( void );
+void R_ProfReport( void );
+struct trProfScope_t {
+	int stage;
+	double start;
+	trProfScope_t( int s ) : stage( s ), start( R_ProfNow() ) {}
+	~trProfScope_t() { tr_profMs[stage] += R_ProfNow() - start; tr_profCalls[stage]++; }
+};
+// [THEED-OPENJK-007] END
+
 void R_AddDrawSurf( surfaceType_t *surface, int entityNum, shader_t *shader,
 				   int fogIndex, int dlightMap, int postRender, int cubemap );
 bool R_IsPostRenderEntity ( const trRefEntity_t *refEntity );

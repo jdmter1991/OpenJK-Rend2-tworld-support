@@ -768,6 +768,7 @@ Returns the number of msec spent in the back end
 =============
 */
 void RE_EndFrame( int *frontEndMsec, int *backEndMsec ) {
+	R_ProfReport();		// [THEED-OPENJK-007]
 	swapBuffersCommand_t	*cmd;
 
 	if ( !tr.registered ) {
